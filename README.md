@@ -1,6 +1,6 @@
 # Gym Management System with Users Monitoring
 
-A modern, enterprise-grade full-stack web application designed for fitness centers, personal trainers, and gym members. Built with **Spring Boot 3 (Java 21)**, **React (TypeScript + Vite + Tailwind CSS)**, and **PostgreSQL**.
+A modern, enterprise-grade full-stack web application designed for fitness centers, personal trainers, and gym members. Built with **Spring Boot 3 (Java 25)**, **React (TypeScript + Vite + Tailwind CSS)**, and **PostgreSQL**.
 
 ---
 
@@ -35,7 +35,7 @@ A modern, enterprise-grade full-stack web application designed for fitness cente
 ## Quick Start Guide
 
 ### Prerequisites
-- **Java 21** or later
+- **Java 25** or later
 - **Node.js 20+** and **Yarn** / **npm**
 - *(Optional)* **Docker & Docker Compose** (for containerized PostgreSQL)
 
