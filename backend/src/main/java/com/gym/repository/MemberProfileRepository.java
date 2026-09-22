@@ -1,0 +1,26 @@
+package com.gym.repository;
+
+import com.gym.entity.MemberProfile;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface MemberProfileRepository extends JpaRepository<MemberProfile, UUID> {
+    Optional<MemberProfile> findByUserId(UUID userId);
+    Optional<MemberProfile> findByMemberCode(String memberCode);
+    List<MemberProfile> findByAssignedTrainerId(UUID trainerId);
+
+    @Query("SELECT m FROM MemberProfile m JOIN FETCH m.user u " +
+           "WHERE LOWER(m.memberCode) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR LOWER(u.firstName) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR LOWER(u.lastName) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR u.phone LIKE CONCAT('%', :query, '%') " +
+           "OR LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))")
+    List<MemberProfile> searchMembers(@Param("query") String query);
+}
