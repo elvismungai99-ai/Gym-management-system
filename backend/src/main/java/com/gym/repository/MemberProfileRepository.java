@@ -1,6 +1,8 @@
 package com.gym.repository;
 
 import com.gym.entity.MemberProfile;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -23,4 +25,22 @@ public interface MemberProfileRepository extends JpaRepository<MemberProfile, UU
            "OR u.phone LIKE CONCAT('%', :query, '%') " +
            "OR LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))")
     List<MemberProfile> searchMembers(@Param("query") String query);
+
+    @Query(value = "SELECT m FROM MemberProfile m JOIN FETCH m.user u " +
+           "WHERE LOWER(m.memberCode) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR LOWER(u.firstName) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR LOWER(u.lastName) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR u.phone LIKE CONCAT('%', :query, '%') " +
+           "OR LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))",
+           countQuery = "SELECT COUNT(m) FROM MemberProfile m JOIN m.user u " +
+           "WHERE LOWER(m.memberCode) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR LOWER(u.firstName) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR LOWER(u.lastName) LIKE LOWER(CONCAT('%', :query, '%')) " +
+           "OR u.phone LIKE CONCAT('%', :query, '%') " +
+           "OR LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))")
+    Page<MemberProfile> searchMembersPaged(@Param("query") String query, Pageable pageable);
+
+    @Query(value = "SELECT m FROM MemberProfile m JOIN FETCH m.user u ORDER BY m.joinDate DESC",
+           countQuery = "SELECT COUNT(m) FROM MemberProfile m")
+    Page<MemberProfile> findAllPaged(Pageable pageable);
 }

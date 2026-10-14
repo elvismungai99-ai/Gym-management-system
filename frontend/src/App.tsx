@@ -3,6 +3,9 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
 import { LoginPage } from './pages/LoginPage';
+import { AcceptInvitePage } from './pages/AcceptInvitePage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
+import { VerifyEmailPage } from './pages/VerifyEmailPage';
 import { FrontDeskCheckInPage } from './pages/frontdesk/FrontDeskCheckInPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { TrainerWorkoutsPage } from './pages/trainer/TrainerWorkoutsPage';
@@ -30,7 +33,8 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles 
   }
 
   if (allowedRoles && !hasRole(allowedRoles)) {
-    return <Navigate to="/check-in" replace />;
+    const defaultPath = user.role === 'ROLE_MEMBER' ? '/member' : '/check-in';
+    return <Navigate to={defaultPath} replace />;
   }
 
   return <>{children}</>;
@@ -42,6 +46,9 @@ export const App: React.FC = () => {
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/accept-invite" element={<AcceptInvitePage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
 
           <Route
             element={
@@ -50,11 +57,18 @@ export const App: React.FC = () => {
               </ProtectedRoute>
             }
           >
-            <Route path="/check-in" element={<FrontDeskCheckInPage />} />
+            <Route
+              path="/check-in"
+              element={
+                <ProtectedRoute allowedRoles={['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER']}>
+                  <FrontDeskCheckInPage />
+                </ProtectedRoute>
+              }
+            />
             <Route
               path="/admin"
               element={
-                <ProtectedRoute allowedRoles={['ROLE_ADMIN']}>
+                <ProtectedRoute allowedRoles={['ROLE_SUPER_ADMIN', 'ROLE_ADMIN']}>
                   <AdminDashboardPage />
                 </ProtectedRoute>
               }
@@ -62,7 +76,7 @@ export const App: React.FC = () => {
             <Route
               path="/trainer"
               element={
-                <ProtectedRoute allowedRoles={['ROLE_ADMIN', 'ROLE_TRAINER']}>
+                <ProtectedRoute allowedRoles={['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER']}>
                   <TrainerWorkoutsPage />
                 </ProtectedRoute>
               }
@@ -70,7 +84,7 @@ export const App: React.FC = () => {
             <Route path="/member" element={<MemberProgressPage />} />
           </Route>
 
-          <Route path="*" element={<Navigate to="/check-in" replace />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       </BrowserRouter>
     </AuthProvider>

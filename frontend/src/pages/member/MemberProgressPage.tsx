@@ -44,7 +44,7 @@ export const MemberProgressPage: React.FC = () => {
   const loadMemberData = async () => {
     try {
       // Find current user's member profile ID or fallback to first member for demo
-      const allMembers = await memberApi.getAll();
+      const allMembers = await memberApi.getAllList();
       const currentMember =
         allMembers.find((m: any) => m.userId === user?.id) || allMembers[0];
 

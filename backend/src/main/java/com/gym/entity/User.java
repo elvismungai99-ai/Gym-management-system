@@ -44,7 +44,21 @@ public class User {
     @Builder.Default
     private UserStatus status = UserStatus.ACTIVE;
 
+    @Column(nullable = false)
+    @Builder.Default
+    private boolean emailVerified = false;
+
     private String avatarUrl;
+
+    @Builder.Default
+    private int failedLoginAttempts = 0;
+
+    private LocalDateTime lockoutUntil;
+
+    @Builder.Default
+    private long tokenVersion = 1L;
+
+    private LocalDateTime lastLoginAt;
 
     @CreationTimestamp
     @Column(updatable = false)

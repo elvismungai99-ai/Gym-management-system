@@ -28,7 +28,7 @@ export const Sidebar: React.FC = () => {
 
       {/* Navigation Links */}
       <nav className="flex-1 p-4 space-y-1.5 overflow-y-auto">
-        {(hasRole(['ROLE_ADMIN', 'ROLE_TRAINER'])) && (
+        {(hasRole(['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER'])) && (
           <NavLink
             to="/check-in"
             className={({ isActive }) =>
@@ -44,7 +44,7 @@ export const Sidebar: React.FC = () => {
           </NavLink>
         )}
 
-        {hasRole('ROLE_ADMIN') && (
+        {(hasRole(['ROLE_SUPER_ADMIN', 'ROLE_ADMIN'])) && (
           <NavLink
             to="/admin"
             className={({ isActive }) =>
@@ -60,7 +60,7 @@ export const Sidebar: React.FC = () => {
           </NavLink>
         )}
 
-        {hasRole(['ROLE_ADMIN', 'ROLE_TRAINER']) && (
+        {hasRole(['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER']) && (
           <NavLink
             to="/trainer"
             className={({ isActive }) =>

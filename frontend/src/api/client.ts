@@ -1,8 +1,12 @@
 import axios from 'axios';
 import {
   AuthResponse,
+  RefreshTokenResponse,
   User,
+  Role,
+  UserStatus,
   MemberSearchResponse,
+  MemberDetailResponse,
   CheckInResponse,
   MembershipPlan,
   PaymentResponse,
@@ -10,6 +14,13 @@ import {
   WorkoutRoutine,
   BodyMetric,
   DashboardStats,
+  PagedResponse,
+  StaffResponse,
+  StaffInvitationResponse,
+  InviteStaffRequest,
+  AuditLogResponse,
+  BootstrapStatusResponse,
+  InvitationDetailsResponse,
 } from '../types';
 
 const api = axios.create({
@@ -19,37 +30,232 @@ const api = axios.create({
   },
 });
 
-// Attach JWT token from localStorage to every outgoing request
+// Attach JWT token from localStorage to outgoing requests (excluding public auth endpoints)
 api.interceptors.request.use((config) => {
+  const isPublicAuth =
+    config.url?.includes('/auth/login') ||
+    config.url?.includes('/auth/register') ||
+    config.url?.includes('/auth/bootstrap') ||
+    config.url?.includes('/auth/forgot-password') ||
+    config.url?.includes('/auth/reset-password') ||
+    config.url?.includes('/auth/verify-email') ||
+    config.url?.includes('/auth/invitation') ||
+    config.url?.includes('/auth/accept-invite');
+
   const token = localStorage.getItem('gym_auth_token');
-  if (token) {
+  if (token && !isPublicAuth) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
 
-// Intercept 401s to clear session
+// Intercept 401s to attempt silent token refresh before failing
+let isRefreshing = false;
+let failedQueue: Array<{
+  resolve: (value?: unknown) => void;
+  reject: (reason?: any) => void;
+}> = [];
+
+const processQueue = (error: any, token: string | null = null) => {
+  failedQueue.forEach((prom) => {
+    if (error) {
+      prom.reject(error);
+    } else {
+      prom.resolve(token);
+    }
+  });
+  failedQueue = [];
+};
+
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('gym_auth_token');
-      localStorage.removeItem('gym_user');
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
+  async (error) => {
+    const originalRequest = error.config;
+
+    if (
+      error.response?.status === 401 &&
+      !originalRequest._retry &&
+      !originalRequest.url?.includes('/auth/login') &&
+      !originalRequest.url?.includes('/auth/refresh') &&
+      !originalRequest.url?.includes('/auth/bootstrap')
+    ) {
+      if (isRefreshing) {
+        return new Promise((resolve, reject) => {
+          failedQueue.push({ resolve, reject });
+        })
+          .then((token) => {
+            originalRequest.headers.Authorization = `Bearer ${token}`;
+            return api(originalRequest);
+          })
+          .catch((err) => Promise.reject(err));
+      }
+
+      originalRequest._retry = true;
+      isRefreshing = true;
+
+      const storedRefreshToken = localStorage.getItem('gym_refresh_token');
+      if (storedRefreshToken) {
+        try {
+          const res = await axios.post<RefreshTokenResponse>('/api/v1/auth/refresh', {
+            refreshToken: storedRefreshToken,
+          });
+
+          const { token, refreshToken } = res.data;
+          localStorage.setItem('gym_auth_token', token);
+          if (refreshToken) {
+            localStorage.setItem('gym_refresh_token', refreshToken);
+          }
+
+          api.defaults.headers.common.Authorization = `Bearer ${token}`;
+          originalRequest.headers.Authorization = `Bearer ${token}`;
+
+          processQueue(null, token);
+          return api(originalRequest);
+        } catch (refreshErr) {
+          processQueue(refreshErr, null);
+          localStorage.removeItem('gym_auth_token');
+          localStorage.removeItem('gym_refresh_token');
+          localStorage.removeItem('gym_user');
+          if (window.location.pathname !== '/login') {
+            window.location.href = '/login';
+          }
+          return Promise.reject(refreshErr);
+        } finally {
+          isRefreshing = false;
+        }
+      } else {
+        localStorage.removeItem('gym_auth_token');
+        localStorage.removeItem('gym_user');
+        if (window.location.pathname !== '/login') {
+          window.location.href = '/login';
+        }
       }
     }
+
     return Promise.reject(error);
   }
 );
 
 export const authApi = {
+  getBootstrapStatus: async (): Promise<BootstrapStatusResponse> => {
+    const res = await api.get<BootstrapStatusResponse>('/auth/bootstrap-status');
+    return res.data;
+  },
+  bootstrap: async (payload: {
+    email: string;
+    password: string;
+    firstName: string;
+    lastName: string;
+    phone?: string;
+  }): Promise<User> => {
+    const res = await api.post<User>('/auth/bootstrap', payload);
+    return res.data;
+  },
   login: async (email: string, password: string): Promise<AuthResponse> => {
     const res = await api.post<AuthResponse>('/auth/login', { email, password });
     return res.data;
   },
+  register: async (payload: {
+    email: string;
+    password: string;
+    firstName: string;
+    lastName: string;
+    phone?: string;
+  }): Promise<User> => {
+    const res = await api.post<User>('/auth/register', payload);
+    return res.data;
+  },
+  getInvitation: async (token: string): Promise<InvitationDetailsResponse> => {
+    const res = await api.get<InvitationDetailsResponse>('/auth/invitation', { params: { token } });
+    return res.data;
+  },
+  acceptInvitation: async (payload: {
+    token: string;
+    password: string;
+    firstName?: string;
+    lastName?: string;
+    phone?: string;
+  }): Promise<AuthResponse> => {
+    const res = await api.post<AuthResponse>('/auth/accept-invite', payload);
+    return res.data;
+  },
+  forgotPassword: async (email: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>('/auth/forgot-password', { email });
+    return res.data;
+  },
+  resetPassword: async (token: string, newPassword: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>('/auth/reset-password', { token, newPassword });
+    return res.data;
+  },
+  verifyEmail: async (token: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>('/auth/verify-email', { token });
+    return res.data;
+  },
+  resendVerification: async (email: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>('/auth/resend-verification', null, { params: { email } });
+    return res.data;
+  },
+  refreshToken: async (refreshToken: string): Promise<RefreshTokenResponse> => {
+    const res = await api.post<RefreshTokenResponse>('/auth/refresh', { refreshToken });
+    return res.data;
+  },
+  logout: async (): Promise<void> => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // Ignore network failures on logout
+    }
+  },
+  changePassword: async (currentPassword: string, newPassword: string): Promise<{ message: string }> => {
+    const res = await api.post<{ message: string }>('/auth/change-password', { currentPassword, newPassword });
+    return res.data;
+  },
   getMe: async (): Promise<User> => {
     const res = await api.get<User>('/auth/me');
+    return res.data;
+  },
+};
+
+export const staffApi = {
+  getAll: async (): Promise<StaffResponse[]> => {
+    const res = await api.get<StaffResponse[]>('/staff');
+    return res.data;
+  },
+  invite: async (payload: InviteStaffRequest): Promise<StaffInvitationResponse> => {
+    const res = await api.post<StaffInvitationResponse>('/staff/invitations', payload);
+    return res.data;
+  },
+  getInvitations: async (): Promise<StaffInvitationResponse[]> => {
+    const res = await api.get<StaffInvitationResponse[]>('/staff/invitations');
+    return res.data;
+  },
+  revokeInvitation: async (id: string): Promise<{ message: string }> => {
+    const res = await api.delete<{ message: string }>(`/staff/invitations/${id}`);
+    return res.data;
+  },
+  resendInvitation: async (id: string): Promise<StaffInvitationResponse> => {
+    const res = await api.post<StaffInvitationResponse>(`/staff/invitations/${id}/resend`);
+    return res.data;
+  },
+  updateRole: async (id: string, role: Role): Promise<StaffResponse> => {
+    const res = await api.patch<StaffResponse>(`/staff/${id}/role`, { role });
+    return res.data;
+  },
+  updateStatus: async (id: string, status: UserStatus): Promise<StaffResponse> => {
+    const res = await api.patch<StaffResponse>(`/staff/${id}/status`, { status });
+    return res.data;
+  },
+};
+
+export const auditApi = {
+  getLogs: async (params?: {
+    page?: number;
+    size?: number;
+    action?: string;
+    entityType?: string;
+    actorEmail?: string;
+  }): Promise<PagedResponse<AuditLogResponse>> => {
+    const res = await api.get<PagedResponse<AuditLogResponse>>('/audit-logs', { params });
     return res.data;
   },
 };
@@ -76,6 +282,16 @@ export const billingApi = {
     const res = await api.get<MembershipPlan[]>('/billing/plans');
     return res.data;
   },
+  createPlan: async (payload: {
+    name: string;
+    description: string;
+    durationDays: number;
+    price: number;
+    isPopular?: boolean;
+  }): Promise<MembershipPlan> => {
+    const res = await api.post<MembershipPlan>('/billing/plans', payload);
+    return res.data;
+  },
   recordPayment: async (payload: {
     memberProfileId: string;
     planId: string;
@@ -86,19 +302,42 @@ export const billingApi = {
     const res = await api.post<PaymentResponse>('/billing/payments', payload);
     return res.data;
   },
-  getPayments: async (): Promise<PaymentResponse[]> => {
-    const res = await api.get<PaymentResponse[]>('/billing/payments');
+  getPayments: async (params?: {
+    page?: number;
+    size?: number;
+    search?: string;
+  }): Promise<PagedResponse<PaymentResponse>> => {
+    const res = await api.get<PagedResponse<PaymentResponse>>('/billing/payments', { params });
+    return res.data;
+  },
+  getAllPayments: async (): Promise<PaymentResponse[]> => {
+    const res = await api.get<PaymentResponse[]>('/billing/payments/all');
     return res.data;
   },
 };
 
 export const memberApi = {
-  getAll: async () => {
-    const res = await api.get('/members');
+  getAll: async (params?: {
+    page?: number;
+    size?: number;
+    search?: string;
+    status?: string;
+  }): Promise<PagedResponse<MemberDetailResponse>> => {
+    const res = await api.get<PagedResponse<MemberDetailResponse>>('/members', { params });
     return res.data;
   },
-  getById: async (id: string) => {
-    const res = await api.get(`/members/${id}`);
+  getAllList: async (): Promise<MemberDetailResponse[]> => {
+    const res = await api.get<MemberDetailResponse[]>('/members/all');
+    return res.data;
+  },
+  getById: async (id: string): Promise<MemberDetailResponse> => {
+    const res = await api.get<MemberDetailResponse>(`/members/${id}`);
+    return res.data;
+  },
+  assignTrainer: async (memberProfileId: string, trainerId: string): Promise<MemberDetailResponse> => {
+    const res = await api.patch<MemberDetailResponse>(`/members/${memberProfileId}/trainer`, null, {
+      params: { trainerId },
+    });
     return res.data;
   },
 };

@@ -19,25 +19,25 @@ public class MonitoringController {
     private final MonitoringService monitoringService;
 
     @PostMapping("/workout-logs")
-    @PreAuthorize("hasAnyRole('MEMBER', 'TRAINER', 'ADMIN')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN') or @resourceSecurity.canModifyMemberMetrics(authentication, #request.memberProfileId)")
     public ResponseEntity<WorkoutLogResponse> logWorkout(@Valid @RequestBody LogWorkoutRequest request) {
         return ResponseEntity.ok(monitoringService.logWorkout(request));
     }
 
     @GetMapping("/workout-logs/member/{memberProfileId}")
-    @PreAuthorize("hasAnyRole('MEMBER', 'TRAINER', 'ADMIN')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN') or @resourceSecurity.canAccessMember(authentication, #memberProfileId)")
     public ResponseEntity<List<WorkoutLogResponse>> getWorkoutLogs(@PathVariable UUID memberProfileId) {
         return ResponseEntity.ok(monitoringService.getWorkoutLogsByMemberId(memberProfileId));
     }
 
     @PostMapping("/body-metrics")
-    @PreAuthorize("hasAnyRole('MEMBER', 'TRAINER', 'ADMIN')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN') or @resourceSecurity.canModifyMemberMetrics(authentication, #request.memberProfileId)")
     public ResponseEntity<BodyMetricResponse> recordBodyMetric(@Valid @RequestBody BodyMetricRequest request) {
         return ResponseEntity.ok(monitoringService.recordBodyMetric(request));
     }
 
     @GetMapping("/body-metrics/member/{memberProfileId}")
-    @PreAuthorize("hasAnyRole('MEMBER', 'TRAINER', 'ADMIN')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN') or @resourceSecurity.canAccessMember(authentication, #memberProfileId)")
     public ResponseEntity<List<BodyMetricResponse>> getBodyMetrics(@PathVariable UUID memberProfileId) {
         return ResponseEntity.ok(monitoringService.getBodyMetricsByMemberId(memberProfileId));
     }

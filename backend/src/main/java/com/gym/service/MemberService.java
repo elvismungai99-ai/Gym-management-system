@@ -1,9 +1,13 @@
 package com.gym.service;
 
 import com.gym.dto.MemberDTOs.*;
+import com.gym.dto.PagedResponse;
 import com.gym.entity.*;
 import com.gym.repository.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,12 +28,37 @@ public class MemberService {
     private final MemberSubscriptionRepository subscriptionRepository;
     private final CheckInRepository checkInRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
 
     @Transactional(readOnly = true)
     public List<MemberDetailResponse> getAllMembers() {
         return memberProfileRepository.findAll().stream()
                 .map(this::mapToMemberDetail)
                 .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public PagedResponse<MemberDetailResponse> getMembersPaged(int page, int size, String search, String status) {
+        Pageable pageable = PageRequest.of(Math.max(0, page), Math.min(100, Math.max(1, size)));
+        Page<MemberProfile> profilePage;
+
+        if (search != null && !search.trim().isEmpty()) {
+            profilePage = memberProfileRepository.searchMembersPaged(search.trim(), pageable);
+        } else {
+            profilePage = memberProfileRepository.findAllPaged(pageable);
+        }
+
+        List<MemberDetailResponse> mapped = profilePage.getContent().stream()
+                .map(this::mapToMemberDetail)
+                .filter(m -> {
+                    if (status != null && !status.trim().isEmpty() && !"ALL".equalsIgnoreCase(status)) {
+                        return status.equalsIgnoreCase(m.getSubscriptionStatus());
+                    }
+                    return true;
+                })
+                .collect(Collectors.toList());
+
+        return PagedResponse.fromPage(profilePage, mapped);
     }
 
     @Transactional(readOnly = true)
@@ -46,13 +75,14 @@ public class MemberService {
         }
 
         User user = User.builder()
-                .email(request.getEmail())
+                .email(request.getEmail().trim().toLowerCase())
                 .password(passwordEncoder.encode(request.getPassword()))
-                .firstName(request.getFirstName())
-                .lastName(request.getLastName())
+                .firstName(request.getFirstName().trim())
+                .lastName(request.getLastName().trim())
                 .phone(request.getPhone())
                 .role(Role.ROLE_MEMBER)
                 .status(UserStatus.ACTIVE)
+                .emailVerified(true)
                 .build();
 
         User savedUser = userRepository.save(user);
@@ -76,6 +106,10 @@ public class MemberService {
                 .build();
 
         MemberProfile savedProfile = memberProfileRepository.save(profile);
+
+        auditService.log("MEMBER_CREATED", "MEMBER_PROFILE", savedProfile.getId().toString(),
+                String.format("Created member profile for %s (%s)", savedUser.getEmail(), savedProfile.getMemberCode()));
+
         return mapToMemberDetail(savedProfile);
     }
 
@@ -88,7 +122,12 @@ public class MemberService {
                 .orElseThrow(() -> new RuntimeException("Trainer not found"));
 
         profile.setAssignedTrainer(trainer);
-        return mapToMemberDetail(memberProfileRepository.save(profile));
+        MemberProfile saved = memberProfileRepository.save(profile);
+
+        auditService.log("TRAINER_ASSIGNED", "MEMBER_PROFILE", profile.getId().toString(),
+                String.format("Assigned trainer %s to member %s", trainer.getFullName(), profile.getUser().getFullName()));
+
+        return mapToMemberDetail(saved);
     }
 
     private MemberDetailResponse mapToMemberDetail(MemberProfile profile) {

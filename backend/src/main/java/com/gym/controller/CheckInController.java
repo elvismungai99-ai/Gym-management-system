@@ -20,13 +20,13 @@ public class CheckInController {
     private final CheckInService checkInService;
 
     @GetMapping("/search-member")
-    @PreAuthorize("hasAnyRole('ADMIN', 'TRAINER')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
     public ResponseEntity<List<MemberSearchResponse>> searchMembers(@RequestParam(value = "query", required = false) String query) {
         return ResponseEntity.ok(checkInService.searchMembers(query));
     }
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('ADMIN', 'TRAINER')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
     public ResponseEntity<CheckInResponse> processCheckIn(@Valid @RequestBody CheckInRequest request,
                                                          @AuthenticationPrincipal UserDetails userDetails) {
         String staffEmail = userDetails != null ? userDetails.getUsername() : null;
@@ -34,7 +34,7 @@ public class CheckInController {
     }
 
     @GetMapping("/today")
-    @PreAuthorize("hasAnyRole('ADMIN', 'TRAINER')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
     public ResponseEntity<List<CheckInResponse>> getTodayCheckIns() {
         return ResponseEntity.ok(checkInService.getTodayCheckIns());
     }

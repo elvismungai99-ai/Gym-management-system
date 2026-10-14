@@ -1,6 +1,7 @@
 package com.gym.controller;
 
 import com.gym.dto.BillingDTOs.*;
+import com.gym.dto.PagedResponse;
 import com.gym.entity.MembershipPlan;
 import com.gym.service.BillingService;
 import jakarta.validation.Valid;
@@ -26,13 +27,13 @@ public class BillingController {
     }
 
     @PostMapping("/plans")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
     public ResponseEntity<MembershipPlan> createPlan(@Valid @RequestBody CreatePlanRequest request) {
         return ResponseEntity.ok(billingService.createPlan(request));
     }
 
     @PostMapping("/payments")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
     public ResponseEntity<PaymentResponse> recordPayment(@Valid @RequestBody RecordPaymentRequest request,
                                                          @AuthenticationPrincipal UserDetails userDetails) {
         String staffEmail = userDetails != null ? userDetails.getUsername() : null;
@@ -40,8 +41,17 @@ public class BillingController {
     }
 
     @GetMapping("/payments")
-    @PreAuthorize("hasRole('ADMIN')")
-    public ResponseEntity<List<PaymentResponse>> getPaymentHistory() {
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    public ResponseEntity<PagedResponse<PaymentResponse>> getPaymentHistory(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(required = false) String search) {
+        return ResponseEntity.ok(billingService.getPaymentsPaged(page, size, search));
+    }
+
+    @GetMapping("/payments/all")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    public ResponseEntity<List<PaymentResponse>> getAllPayments() {
         return ResponseEntity.ok(billingService.getPaymentHistory());
     }
 }

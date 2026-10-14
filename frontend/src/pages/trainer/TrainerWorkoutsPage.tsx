@@ -30,7 +30,7 @@ export const TrainerWorkoutsPage: React.FC = () => {
   const loadInitialData = async () => {
     try {
       const [membersData, exercisesData] = await Promise.all([
-        memberApi.getAll(),
+        memberApi.getAllList(),
         workoutApi.getExercises(),
       ]);
       setMembers(membersData);
