@@ -40,6 +40,32 @@ public class MemberSubscription {
     @Builder.Default
     private SubscriptionStatus status = SubscriptionStatus.ACTIVE;
 
+    @Column(nullable = false)
+    @Builder.Default
+    private Boolean autoRenew = true;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private String billingCycle = "MONTHLY";
+
+    private LocalDate currentPeriodStart;
+    private LocalDate currentPeriodEnd;
+
+    private LocalDate freezeStartDate;
+    private LocalDate freezeEndDate;
+    private String freezeReason;
+
+    @Column(nullable = false)
+    @Builder.Default
+    private Boolean cancelAtPeriodEnd = false;
+
+    private LocalDateTime cancelledAt;
+    private String cancellationReason;
+
+    private String gatewayCustomerId;
+    private String gatewaySubscriptionId;
+    private String paymentMethodToken;
+
     @CreationTimestamp
     @Column(updatable = false)
     private LocalDateTime createdAt;
@@ -47,5 +73,9 @@ public class MemberSubscription {
     public boolean isCurrentlyActive() {
         LocalDate today = LocalDate.now();
         return status == SubscriptionStatus.ACTIVE && !today.isBefore(startDate) && !today.isAfter(endDate);
+    }
+
+    public boolean isFrozen() {
+        return status == SubscriptionStatus.FROZEN;
     }
 }

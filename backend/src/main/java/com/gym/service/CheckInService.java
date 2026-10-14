@@ -53,11 +53,20 @@ public class CheckInService {
             endDate = sub.getEndDate();
             LocalDate today = LocalDate.now();
 
-            if (today.isAfter(endDate)) {
+            if (sub.getStatus() == SubscriptionStatus.FROZEN) {
+                status = "FROZEN";
+                daysRemaining = endDate != null && endDate.isAfter(today) ? ChronoUnit.DAYS.between(today, endDate) : 0L;
+            } else if (sub.getStatus() == SubscriptionStatus.PAST_DUE) {
+                status = "PAST_DUE";
+                daysRemaining = 0L;
+            } else if (sub.getStatus() == SubscriptionStatus.CANCELLED) {
+                status = "CANCELLED";
+                daysRemaining = 0L;
+            } else if (sub.getStatus() == SubscriptionStatus.EXPIRED || (endDate != null && today.isAfter(endDate))) {
                 status = "EXPIRED";
                 daysRemaining = 0L;
             } else {
-                daysRemaining = ChronoUnit.DAYS.between(today, endDate);
+                daysRemaining = endDate != null ? ChronoUnit.DAYS.between(today, endDate) : 0L;
                 if (daysRemaining <= 7) {
                     status = "EXPIRING_SOON";
                 } else {

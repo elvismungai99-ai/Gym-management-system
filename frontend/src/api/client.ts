@@ -21,6 +21,12 @@ import {
   AuditLogResponse,
   BootstrapStatusResponse,
   InvitationDetailsResponse,
+  SubscriptionResponse,
+  InvoiceResponse,
+  ProrationPreviewResponse,
+  HostedCheckoutResponse,
+  DunningAttemptResponse,
+  WebhookEventResponse,
 } from '../types';
 
 const api = axios.create({
@@ -292,11 +298,37 @@ export const billingApi = {
     const res = await api.post<MembershipPlan>('/billing/plans', payload);
     return res.data;
   },
+  getGateways: async (): Promise<string[]> => {
+    const res = await api.get<string[]>('/billing/gateways');
+    return res.data;
+  },
+  createHostedCheckout: async (payload: {
+    planId: string;
+    gateway: string;
+    phone?: string;
+    currency?: string;
+  }): Promise<HostedCheckoutResponse> => {
+    const res = await api.post<HostedCheckoutResponse>('/billing/checkout/hosted', payload);
+    return res.data;
+  },
+  chargeTokenizedCard: async (payload: {
+    planId: string;
+    paymentMethodToken: string;
+    cardBrand?: string;
+    cardLast4?: string;
+    expMonth?: number;
+    expYear?: number;
+    gateway?: string;
+  }): Promise<PaymentResponse> => {
+    const res = await api.post<PaymentResponse>('/billing/checkout/tokenize', payload);
+    return res.data;
+  },
   recordPayment: async (payload: {
     memberProfileId: string;
     planId: string;
     amount: number;
     paymentMethod: string;
+    gateway?: string;
     notes?: string;
   }): Promise<PaymentResponse> => {
     const res = await api.post<PaymentResponse>('/billing/payments', payload);
@@ -312,6 +344,92 @@ export const billingApi = {
   },
   getAllPayments: async (): Promise<PaymentResponse[]> => {
     const res = await api.get<PaymentResponse[]>('/billing/payments/all');
+    return res.data;
+  },
+  // Invoices & PDFs
+  getInvoices: async (params?: {
+    page?: number;
+    size?: number;
+    search?: string;
+  }): Promise<PagedResponse<InvoiceResponse>> => {
+    const res = await api.get<PagedResponse<InvoiceResponse>>('/billing/invoices', { params });
+    return res.data;
+  },
+  getMyInvoices: async (): Promise<InvoiceResponse[]> => {
+    const res = await api.get<InvoiceResponse[]>('/billing/invoices/my');
+    return res.data;
+  },
+  downloadInvoicePdf: async (invoiceId: string, invoiceNumber: string): Promise<void> => {
+    const res = await api.get(`/billing/invoices/${invoiceId}/pdf`, {
+      responseType: 'blob',
+    });
+    const blob = new Blob([res.data], { type: 'application/pdf' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Invoice-${invoiceNumber || invoiceId}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.URL.revokeObjectURL(url);
+  },
+  // Subscriptions & Lifecycle
+  getAllSubscriptions: async (params?: {
+    page?: number;
+    size?: number;
+  }): Promise<PagedResponse<SubscriptionResponse>> => {
+    const res = await api.get<PagedResponse<SubscriptionResponse>>('/billing/subscriptions', { params });
+    return res.data;
+  },
+  getMySubscriptions: async (): Promise<SubscriptionResponse[]> => {
+    const res = await api.get<SubscriptionResponse[]>('/billing/subscriptions/my');
+    return res.data;
+  },
+  previewProration: async (subscriptionId: string, newPlanId: string): Promise<ProrationPreviewResponse> => {
+    const res = await api.get<ProrationPreviewResponse>(`/billing/subscriptions/${subscriptionId}/proration-preview`, {
+      params: { newPlanId },
+    });
+    return res.data;
+  },
+  upgradePlan: async (
+    subscriptionId: string,
+    payload: { newPlanId: string; paymentMethodToken?: string; gateway?: string }
+  ): Promise<SubscriptionResponse> => {
+    const res = await api.post<SubscriptionResponse>(`/billing/subscriptions/${subscriptionId}/upgrade`, payload);
+    return res.data;
+  },
+  freezeSubscription: async (
+    subscriptionId: string,
+    payload: { freezeStartDate?: string; expectedResumeDate?: string; reason: string }
+  ): Promise<SubscriptionResponse> => {
+    const res = await api.post<SubscriptionResponse>(`/billing/subscriptions/${subscriptionId}/freeze`, payload);
+    return res.data;
+  },
+  unfreezeSubscription: async (subscriptionId: string): Promise<SubscriptionResponse> => {
+    const res = await api.post<SubscriptionResponse>(`/billing/subscriptions/${subscriptionId}/unfreeze`);
+    return res.data;
+  },
+  cancelSubscription: async (
+    subscriptionId: string,
+    payload: { immediately?: boolean; reason: string }
+  ): Promise<SubscriptionResponse> => {
+    const res = await api.post<SubscriptionResponse>(`/billing/subscriptions/${subscriptionId}/cancel`, payload);
+    return res.data;
+  },
+  // Dunning Retries
+  getDunningAttempts: async (): Promise<DunningAttemptResponse[]> => {
+    const res = await api.get<DunningAttemptResponse[]>('/billing/dunning');
+    return res.data;
+  },
+  retryDunning: async (id: string): Promise<DunningAttemptResponse> => {
+    const res = await api.post<DunningAttemptResponse>(`/billing/dunning/${id}/retry`);
+    return res.data;
+  },
+};
+
+export const webhookApi = {
+  getEvents: async (params?: { page?: number; size?: number }): Promise<PagedResponse<WebhookEventResponse>> => {
+    const res = await api.get<PagedResponse<WebhookEventResponse>>('/webhooks/events', { params });
     return res.data;
   },
 };

@@ -39,6 +39,20 @@ public class Payment {
     @Column(nullable = false, unique = true)
     private String invoiceNumber;
 
+    @Column(length = 50)
+    @Builder.Default
+    private String gateway = "MANUAL";
+
+    private String transactionId;
+
+    @Column(length = 50)
+    @Builder.Default
+    private String status = "COMPLETED";
+
+    @Column(length = 10)
+    @Builder.Default
+    private String currency = "USD";
+
     @CreationTimestamp
     @Column(nullable = false, updatable = false)
     private LocalDateTime paymentDate;

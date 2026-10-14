@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { dashboardApi, billingApi, memberApi, staffApi, auditApi } from '../../api/client';
+import { dashboardApi, billingApi, memberApi, staffApi, auditApi, webhookApi } from '../../api/client';
 import {
   DashboardStats,
   MembershipPlan,
@@ -8,8 +8,14 @@ import {
   StaffResponse,
   StaffInvitationResponse,
   AuditLogResponse,
+  SubscriptionResponse,
+  InvoiceResponse,
+  DunningAttemptResponse,
+  WebhookEventResponse,
+  ProrationPreviewResponse,
   Role,
   UserStatus,
+  PaymentMethod,
 } from '../../types';
 import { StatusBadge } from '../../components/Badge';
 import { useAuth } from '../../context/AuthContext';
@@ -31,6 +37,16 @@ import {
   ChevronRight,
   Search,
   Filter,
+  Download,
+  PauseCircle,
+  PlayCircle,
+  XCircle,
+  TrendingUp,
+  CreditCard,
+  Radio,
+  Clock,
+  ArrowUpRight,
+  Eye,
 } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
@@ -71,6 +87,49 @@ export const AdminDashboardPage: React.FC = () => {
   const [auditTotalElements, setAuditTotalElements] = useState(0);
   const [auditActionFilter, setAuditActionFilter] = useState('');
 
+  // Revenue Engine (Phase 2)
+  const [revenueSubTab, setRevenueSubTab] = useState<'invoices' | 'subscriptions' | 'dunning' | 'webhooks'>('invoices');
+  const [invoices, setInvoices] = useState<InvoiceResponse[]>([]);
+  const [invoicePage, setInvoicePage] = useState(0);
+  const [invoiceTotalPages, setInvoiceTotalPages] = useState(1);
+  const [invoiceTotalElements, setInvoiceTotalElements] = useState(0);
+  const [invoiceSearch, setInvoiceSearch] = useState('');
+
+  const [subscriptions, setSubscriptions] = useState<SubscriptionResponse[]>([]);
+  const [subPage, setSubPage] = useState(0);
+  const [subTotalPages, setSubTotalPages] = useState(1);
+  const [subTotalElements, setSubTotalElements] = useState(0);
+
+  const [dunningList, setDunningList] = useState<DunningAttemptResponse[]>([]);
+  const [webhookLogs, setWebhookLogs] = useState<WebhookEventResponse[]>([]);
+  const [webhookPage, setWebhookPage] = useState(0);
+  const [webhookTotalPages, setWebhookTotalPages] = useState(1);
+  const [selectedWebhookPayload, setSelectedWebhookPayload] = useState<string | null>(null);
+
+  // Revenue Modals
+  const [isFreezeModalOpen, setIsFreezeModalOpen] = useState(false);
+  const [subToFreeze, setSubToFreeze] = useState<SubscriptionResponse | null>(null);
+  const [freezeReason, setFreezeReason] = useState('Medical recovery / injury');
+  const [expectedResumeDays, setExpectedResumeDays] = useState(14);
+
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const [subToCancel, setSubToCancel] = useState<SubscriptionResponse | null>(null);
+  const [cancelImmediately, setCancelImmediately] = useState(false);
+  const [cancelReason, setCancelReason] = useState('Relocation');
+
+  const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
+  const [subToUpgrade, setSubToUpgrade] = useState<SubscriptionResponse | null>(null);
+  const [upgradeTargetPlanId, setUpgradeTargetPlanId] = useState('');
+  const [prorationPreview, setProrationPreview] = useState<ProrationPreviewResponse | null>(null);
+  const [isProrationLoading, setIsProrationLoading] = useState(false);
+
+  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [counterPaymentMemberId, setCounterPaymentMemberId] = useState('');
+  const [counterPaymentPlanId, setCounterPaymentPlanId] = useState('');
+  const [counterPaymentAmount, setCounterPaymentAmount] = useState(49.99);
+  const [counterPaymentMethod, setCounterPaymentMethod] = useState<PaymentMethod>('CASH');
+  const [counterPaymentNotes, setCounterPaymentNotes] = useState('');
+
   // Feedback states
   const [actionMessage, setActionMessage] = useState('');
   const [actionError, setActionError] = useState('');
@@ -92,10 +151,16 @@ export const AdminDashboardPage: React.FC = () => {
 
   useEffect(() => {
     if (activeTab === 'members') loadMembers();
-    if (activeTab === 'payments') loadPayments();
+    if (activeTab === 'payments') {
+      loadPayments();
+      if (revenueSubTab === 'invoices') loadInvoices();
+      if (revenueSubTab === 'subscriptions') loadSubscriptions();
+      if (revenueSubTab === 'dunning') loadDunning();
+      if (revenueSubTab === 'webhooks') loadWebhooks();
+    }
     if (activeTab === 'staff') loadStaff();
     if (activeTab === 'audit') loadAuditLogs();
-  }, [activeTab, memberPage, memberStatusFilter, paymentPage, auditPage]);
+  }, [activeTab, revenueSubTab, memberPage, memberStatusFilter, paymentPage, invoicePage, subPage, webhookPage, auditPage]);
 
   const loadDashboardStats = async () => {
     try {
@@ -146,6 +211,214 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
+  const loadInvoices = async () => {
+    try {
+      const paged = await billingApi.getInvoices({
+        page: invoicePage,
+        size: 10,
+        search: invoiceSearch || undefined,
+      });
+      setInvoices(paged.content);
+      setInvoiceTotalPages(paged.totalPages);
+      setInvoiceTotalElements(paged.totalElements);
+    } catch (err) {
+      console.error('Failed to load invoices', err);
+    }
+  };
+
+  const loadSubscriptions = async () => {
+    try {
+      const paged = await billingApi.getAllSubscriptions({
+        page: subPage,
+        size: 10,
+      });
+      setSubscriptions(paged.content);
+      setSubTotalPages(paged.totalPages);
+      setSubTotalElements(paged.totalElements);
+    } catch (err) {
+      console.error('Failed to load subscriptions', err);
+    }
+  };
+
+  const loadDunning = async () => {
+    try {
+      const data = await billingApi.getDunningAttempts();
+      setDunningList(data);
+    } catch (err) {
+      console.error('Failed to load dunning attempts', err);
+    }
+  };
+
+  const loadWebhooks = async () => {
+    try {
+      const paged = await webhookApi.getEvents({
+        page: webhookPage,
+        size: 15,
+      });
+      setWebhookLogs(paged.content);
+      setWebhookTotalPages(paged.totalPages);
+    } catch (err) {
+      console.error('Failed to load webhooks', err);
+    }
+  };
+
+  const handleDownloadInvoicePdf = async (invoiceId: string, invoiceNumber: string) => {
+    try {
+      await billingApi.downloadInvoicePdf(invoiceId, invoiceNumber);
+      setActionMessage(`Downloaded official PDF for Invoice ${invoiceNumber}`);
+    } catch (err: any) {
+      setActionError('Failed to generate or download invoice PDF.');
+    }
+  };
+
+  const handleOpenFreezeModal = (sub: SubscriptionResponse) => {
+    setSubToFreeze(sub);
+    setFreezeReason('Medical recovery / vacation pause');
+    setExpectedResumeDays(14);
+    setIsFreezeModalOpen(true);
+  };
+
+  const handleFreezeSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subToFreeze) return;
+    try {
+      const resumeDate = new Date();
+      resumeDate.setDate(resumeDate.getDate() + expectedResumeDays);
+      await billingApi.freezeSubscription(subToFreeze.id, {
+        freezeStartDate: new Date().toISOString().split('T')[0],
+        expectedResumeDate: resumeDate.toISOString().split('T')[0],
+        reason: freezeReason,
+      });
+      setIsFreezeModalOpen(false);
+      setActionMessage(`Subscription for ${subToFreeze.memberName} has been frozen. Active days are preserved.`);
+      loadSubscriptions();
+      loadDashboardStats();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message || 'Failed to freeze subscription.');
+    }
+  };
+
+  const handleUnfreezeSubscription = async (sub: SubscriptionResponse) => {
+    try {
+      await billingApi.unfreezeSubscription(sub.id);
+      setActionMessage(`Subscription for ${sub.memberName} restored to ACTIVE and end date extended.`);
+      loadSubscriptions();
+      loadDashboardStats();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message || 'Failed to unfreeze subscription.');
+    }
+  };
+
+  const handleOpenCancelModal = (sub: SubscriptionResponse) => {
+    setSubToCancel(sub);
+    setCancelImmediately(false);
+    setCancelReason('Member requested cancellation');
+    setIsCancelModalOpen(true);
+  };
+
+  const handleCancelSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subToCancel) return;
+    try {
+      await billingApi.cancelSubscription(subToCancel.id, {
+        immediately: cancelImmediately,
+        reason: cancelReason,
+      });
+      setIsCancelModalOpen(false);
+      setActionMessage(`Subscription for ${subToCancel.memberName} cancelled.`);
+      loadSubscriptions();
+      loadDashboardStats();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message || 'Failed to cancel subscription.');
+    }
+  };
+
+  const handleOpenUpgradeModal = async (sub: SubscriptionResponse) => {
+    setSubToUpgrade(sub);
+    const otherPlan = plans.find((p) => p.id !== sub.planId);
+    const initialTargetId = otherPlan ? otherPlan.id : plans[0]?.id || '';
+    setUpgradeTargetPlanId(initialTargetId);
+    setIsUpgradeModalOpen(true);
+    if (initialTargetId) {
+      fetchProrationPreview(sub.id, initialTargetId);
+    }
+  };
+
+  const fetchProrationPreview = async (subId: string, newPlanId: string) => {
+    setIsProrationLoading(true);
+    try {
+      const prev = await billingApi.previewProration(subId, newPlanId);
+      setProrationPreview(prev);
+    } catch (err) {
+      console.error('Failed to preview proration', err);
+    } finally {
+      setIsProrationLoading(false);
+    }
+  };
+
+  const handleUpgradeSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subToUpgrade || !upgradeTargetPlanId) return;
+    try {
+      await billingApi.upgradePlan(subToUpgrade.id, {
+        newPlanId: upgradeTargetPlanId,
+      });
+      setIsUpgradeModalOpen(false);
+      setActionMessage(`Plan updated successfully for ${subToUpgrade.memberName} with proration applied.`);
+      loadSubscriptions();
+      loadInvoices();
+      loadDashboardStats();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message || 'Failed to execute plan upgrade.');
+    }
+  };
+
+  const handleRetryDunning = async (attemptId: string) => {
+    try {
+      await billingApi.retryDunning(attemptId);
+      setActionMessage('Triggered payment recovery retry.');
+      loadDunning();
+      loadSubscriptions();
+      loadInvoices();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message || 'Failed to retry dunning attempt.');
+    }
+  };
+
+  const handleOpenRecordPayment = () => {
+    if (members.length > 0) {
+      setCounterPaymentMemberId(members[0].memberProfileId);
+    }
+    if (plans.length > 0) {
+      setCounterPaymentPlanId(plans[0].id);
+      setCounterPaymentAmount(plans[0].price);
+    }
+    setCounterPaymentMethod('CASH');
+    setCounterPaymentNotes('');
+    setIsPaymentModalOpen(true);
+  };
+
+  const handleRecordCounterPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await billingApi.recordPayment({
+        memberProfileId: counterPaymentMemberId,
+        planId: counterPaymentPlanId,
+        amount: counterPaymentAmount,
+        paymentMethod: counterPaymentMethod,
+        notes: counterPaymentNotes,
+      });
+      setIsPaymentModalOpen(false);
+      setActionMessage('Payment recorded and formal invoice generated.');
+      loadPayments();
+      loadInvoices();
+      loadSubscriptions();
+      loadDashboardStats();
+    } catch (err: any) {
+      setActionError(err.response?.data?.message || 'Failed to record payment.');
+    }
+  };
+
   const loadStaff = async () => {
     try {
       const [staffData, invitesData] = await Promise.all([
@@ -184,6 +457,12 @@ export const AdminDashboardPage: React.FC = () => {
     e.preventDefault();
     setPaymentPage(0);
     loadPayments();
+  };
+
+  const handleInvoiceSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    setInvoicePage(0);
+    loadInvoices();
   };
 
   const handleAuditFilter = (e: React.FormEvent) => {
@@ -401,8 +680,8 @@ export const AdminDashboardPage: React.FC = () => {
             activeTab === 'payments' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-white'
           }`}
         >
-          <Receipt className="w-4 h-4" />
-          <span>Transactions & Ledger ({paymentTotalElements})</span>
+          <Receipt className="w-4 h-4 text-emerald-400" />
+          <span>Revenue & Subscriptions ({invoiceTotalElements})</span>
         </button>
 
         <button
@@ -775,89 +1054,562 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* 4. TRANSACTIONS & LEDGER (WITH PAGINATION & SEARCH) */}
+      {/* 4. REVENUE ENGINE & SUBSCRIPTION LIFECYCLE */}
       {activeTab === 'payments' && (
-        <div className="space-y-4">
-          <form onSubmit={handlePaymentSearch} className="max-w-md relative">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={paymentSearch}
-              onChange={(e) => setPaymentSearch(e.target.value)}
-              placeholder="Search by invoice #, member name, or code..."
-              className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-white placeholder-slate-500 text-xs focus:outline-none focus:border-blue-500"
-            />
-          </form>
+        <div className="space-y-6">
+          {/* Revenue Sub-Navigation & Actions */}
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800 pb-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setRevenueSubTab('invoices')}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-2 ${
+                  revenueSubTab === 'invoices'
+                    ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/25'
+                    : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5" />
+                <span>Invoices & Receipts ({invoiceTotalElements})</span>
+              </button>
 
-          <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm text-slate-300">
-                <thead className="bg-slate-900/80 text-xs font-semibold uppercase text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="p-4">Invoice #</th>
-                    <th className="p-4">Member</th>
-                    <th className="p-4">Plan</th>
-                    <th className="p-4">Amount</th>
-                    <th className="p-4">Method</th>
-                    <th className="p-4">Date</th>
-                    <th className="p-4">Cashier</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
-                  {payments.length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="p-8 text-center text-slate-500">
-                        No transactions recorded.
-                      </td>
-                    </tr>
-                  ) : (
-                    payments.map((p) => (
-                      <tr key={p.id} className="hover:bg-slate-900/40">
-                        <td className="p-4 font-mono font-semibold text-cyan-400">{p.invoiceNumber}</td>
-                        <td className="p-4 font-bold text-white">
-                          {p.memberName} <span className="text-slate-500 font-normal">({p.memberCode})</span>
-                        </td>
-                        <td className="p-4 text-slate-300">{p.planName}</td>
-                        <td className="p-4 font-bold text-emerald-400">${p.amount.toFixed(2)}</td>
-                        <td className="p-4">
-                          <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[10px] font-semibold">
-                            {p.paymentMethod}
-                          </span>
-                        </td>
-                        <td className="p-4 text-slate-400">{new Date(p.paymentDate).toLocaleDateString()}</td>
-                        <td className="p-4 text-slate-400">{p.recordedByName}</td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
+              <button
+                onClick={() => setRevenueSubTab('subscriptions')}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-2 ${
+                  revenueSubTab === 'subscriptions'
+                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
+                    : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Subscriptions ({subTotalElements})</span>
+              </button>
+
+              <button
+                onClick={() => setRevenueSubTab('dunning')}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-2 ${
+                  revenueSubTab === 'dunning'
+                    ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/25'
+                    : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>Dunning Recovery ({dunningList.length})</span>
+              </button>
+
+              <button
+                onClick={() => setRevenueSubTab('webhooks')}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-2 ${
+                  revenueSubTab === 'webhooks'
+                    ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/25'
+                    : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span>Webhook Logs</span>
+              </button>
             </div>
 
-            {/* Pagination Controls */}
-            <div className="p-4 border-t border-slate-800/80 bg-slate-900/40 flex items-center justify-between text-xs text-slate-400">
-              <span>
-                Page {paymentPage + 1} of {Math.max(1, paymentTotalPages)} ({paymentTotalElements} total payments)
-              </span>
-              <div className="flex items-center space-x-2">
-                <button
-                  disabled={paymentPage === 0}
-                  onClick={() => setPaymentPage((prev) => Math.max(0, prev - 1))}
-                  className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  <span>Previous</span>
-                </button>
-                <button
-                  disabled={paymentPage >= paymentTotalPages - 1}
-                  onClick={() => setPaymentPage((prev) => prev + 1)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
-                >
-                  <span>Next</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+            <button
+              onClick={handleOpenRecordPayment}
+              className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-emerald-600/20 flex items-center space-x-2 self-start md:self-auto"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Record Counter Payment</span>
+            </button>
+          </div>
+
+          {/* SUB-VIEW 1: INVOICES & OFFICIAL PDF RECEIPTS */}
+          {revenueSubTab === 'invoices' && (
+            <div className="space-y-4">
+              <form onSubmit={handleInvoiceSearch} className="max-w-md relative">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={invoiceSearch}
+                  onChange={(e) => setInvoiceSearch(e.target.value)}
+                  placeholder="Search by invoice #, member name, or code..."
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-white placeholder-slate-500 text-xs focus:outline-none focus:border-blue-500"
+                />
+              </form>
+
+              <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm text-slate-300">
+                    <thead className="bg-slate-900/80 text-xs font-semibold uppercase text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="p-4">Invoice #</th>
+                        <th className="p-4">Member</th>
+                        <th className="p-4">Plan / Items</th>
+                        <th className="p-4">Amount</th>
+                        <th className="p-4">Status</th>
+                        <th className="p-4">Method</th>
+                        <th className="p-4">Date</th>
+                        <th className="p-4 text-right">Receipt / PDF</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
+                      {invoices.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="p-8 text-center text-slate-500">
+                            No invoices generated yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        invoices.map((inv) => (
+                          <tr key={inv.id} className="hover:bg-slate-900/40">
+                            <td className="p-4 font-mono font-bold text-cyan-400">{inv.invoiceNumber}</td>
+                            <td className="p-4 font-bold text-white">
+                              {inv.memberName} <span className="text-slate-500 font-normal">({inv.memberCode})</span>
+                            </td>
+                            <td className="p-4 text-slate-300">
+                              {inv.lineItems && inv.lineItems.length > 0 ? (
+                                <div className="space-y-0.5">
+                                  {inv.lineItems.map((li, idx) => (
+                                    <div key={idx} className="flex items-center space-x-1.5 text-[11px]">
+                                      <span className={li.isProratedCredit ? 'text-amber-400 font-medium' : 'text-slate-300'}>
+                                        {li.description}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                inv.planName
+                              )}
+                            </td>
+                            <td className="p-4 font-bold text-emerald-400">
+                              ${inv.totalAmount.toFixed(2)}{' '}
+                              <span className="text-[10px] text-slate-500 font-normal">{inv.currency}</span>
+                            </td>
+                            <td className="p-4">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-semibold tracking-wide border ${
+                                  inv.status === 'PAID'
+                                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                    : inv.status === 'PAST_DUE'
+                                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                    : inv.status === 'PENDING'
+                                    ? 'bg-blue-500/10 text-blue-400 border-blue-500/30'
+                                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                                }`}
+                              >
+                                {inv.status}
+                              </span>
+                            </td>
+                            <td className="p-4">
+                              <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[10px] font-semibold">
+                                {inv.paymentMethod}
+                              </span>
+                            </td>
+                            <td className="p-4 text-slate-400">
+                              {new Date(inv.issueDate || inv.paidAt || Date.now()).toLocaleDateString()}
+                            </td>
+                            <td className="p-4 text-right">
+                              <button
+                                onClick={() => handleDownloadInvoicePdf(inv.id, inv.invoiceNumber)}
+                                className="px-3 py-1.5 bg-blue-600/10 hover:bg-blue-600/20 text-blue-400 border border-blue-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1.5 transition-colors"
+                                title="Download Official Tax Invoice PDF"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>PDF</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination Controls */}
+                <div className="p-4 border-t border-slate-800/80 bg-slate-900/40 flex items-center justify-between text-xs text-slate-400">
+                  <span>
+                    Page {invoicePage + 1} of {Math.max(1, invoiceTotalPages)} ({invoiceTotalElements} total invoices)
+                  </span>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      disabled={invoicePage === 0}
+                      onClick={() => setInvoicePage((prev) => Math.max(0, prev - 1))}
+                      className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Previous</span>
+                    </button>
+                    <button
+                      disabled={invoicePage >= invoiceTotalPages - 1}
+                      onClick={() => setInvoicePage((prev) => prev + 1)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          )}
+
+          {/* SUB-VIEW 2: SUBSCRIPTION LIFECYCLE MANAGEMENT */}
+          {revenueSubTab === 'subscriptions' && (
+            <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm text-slate-300">
+                  <thead className="bg-slate-900/80 text-xs font-semibold uppercase text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="p-4">Member</th>
+                      <th className="p-4">Plan Tier</th>
+                      <th className="p-4">Current Period</th>
+                      <th className="p-4">Auto-Renew</th>
+                      <th className="p-4">Status</th>
+                      <th className="p-4 text-right">Lifecycle Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
+                    {subscriptions.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-8 text-center text-slate-500">
+                          No subscriptions recorded.
+                        </td>
+                      </tr>
+                    ) : (
+                      subscriptions.map((s) => (
+                        <tr key={s.id} className="hover:bg-slate-900/40">
+                          <td className="p-4 font-bold text-white">
+                            {s.memberName} <span className="text-slate-500 font-normal">({s.memberCode})</span>
+                          </td>
+                          <td className="p-4">
+                            <span className="font-semibold text-white">{s.planName}</span>
+                            <span className="block text-[11px] text-slate-400">
+                              ${s.planPrice.toFixed(2)} / {s.billingCycle}
+                            </span>
+                          </td>
+                          <td className="p-4 text-slate-300">
+                            <div>
+                              {s.startDate} to {s.endDate}
+                            </div>
+                            <span className="text-[11px] text-slate-500">
+                              {s.status === 'FROZEN'
+                                ? `Frozen (${s.freezeReason || 'Paused'})`
+                                : `${s.daysRemaining} days remaining`}
+                            </span>
+                          </td>
+                          <td className="p-4">
+                            {s.autoRenew ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-[10px] font-semibold">
+                                Recurring
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-[10px] font-semibold">
+                                Manual Pass
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-4">
+                            <span
+                              className={`px-2.5 py-1 rounded-full text-[10px] font-semibold tracking-wide border ${
+                                s.status === 'ACTIVE'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                  : s.status === 'FROZEN'
+                                  ? 'bg-sky-500/10 text-sky-400 border-sky-500/30'
+                                  : s.status === 'PAST_DUE'
+                                  ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                  : s.status === 'CANCELLED'
+                                  ? 'bg-red-500/10 text-red-400 border-red-500/30'
+                                  : 'bg-slate-800 text-slate-500 border-slate-700'
+                              }`}
+                            >
+                              {s.status}
+                            </span>
+                          </td>
+                          <td className="p-4 text-right">
+                            <div className="flex items-center justify-end space-x-1.5">
+                              {s.status === 'FROZEN' ? (
+                                <button
+                                  onClick={() => handleUnfreezeSubscription(s)}
+                                  className="px-2.5 py-1 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
+                                >
+                                  <PlayCircle className="w-3.5 h-3.5" />
+                                  <span>Resume</span>
+                                </button>
+                              ) : s.status === 'ACTIVE' ? (
+                                <>
+                                  <button
+                                    onClick={() => handleOpenFreezeModal(s)}
+                                    className="px-2.5 py-1 bg-sky-500/10 hover:bg-sky-500/20 text-sky-400 border border-sky-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
+                                    title="Freeze membership pass"
+                                  >
+                                    <PauseCircle className="w-3.5 h-3.5" />
+                                    <span>Freeze</span>
+                                  </button>
+                                  <button
+                                    onClick={() => handleOpenUpgradeModal(s)}
+                                    className="px-2.5 py-1 bg-purple-500/10 hover:bg-purple-500/20 text-purple-400 border border-purple-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
+                                    title="Upgrade plan with proration calculation"
+                                  >
+                                    <TrendingUp className="w-3.5 h-3.5" />
+                                    <span>Upgrade</span>
+                                  </button>
+                                  <button
+                                    onClick={() => handleOpenCancelModal(s)}
+                                    className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
+                                    title="Cancel subscription"
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                    <span>Cancel</span>
+                                  </button>
+                                </>
+                              ) : s.status === 'PAST_DUE' ? (
+                                <button
+                                  onClick={() => handleOpenCancelModal(s)}
+                                  className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>Cancel</span>
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination */}
+              <div className="p-4 border-t border-slate-800/80 bg-slate-900/40 flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  Page {subPage + 1} of {Math.max(1, subTotalPages)} ({subTotalElements} total subscriptions)
+                </span>
+                <div className="flex items-center space-x-2">
+                  <button
+                    disabled={subPage === 0}
+                    onClick={() => setSubPage((prev) => Math.max(0, prev - 1))}
+                    className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Previous</span>
+                  </button>
+                  <button
+                    disabled={subPage >= subTotalPages - 1}
+                    onClick={() => setSubPage((prev) => prev + 1)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SUB-VIEW 3: DUNNING & RETRY ENGINE */}
+          {revenueSubTab === 'dunning' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
+                  <span className="text-xs text-slate-400 block mb-1">Failed Payments In Queue</span>
+                  <div className="text-2xl font-bold text-amber-400">{dunningList.length}</div>
+                </div>
+                <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
+                  <span className="text-xs text-slate-400 block mb-1">Scheduled Auto-Retries</span>
+                  <div className="text-2xl font-bold text-sky-400">
+                    {dunningList.filter((d) => d.status === 'SCHEDULED').length}
+                  </div>
+                </div>
+                <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
+                  <span className="text-xs text-slate-400 block mb-1">Recovery Successes</span>
+                  <div className="text-2xl font-bold text-emerald-400">
+                    {dunningList.filter((d) => d.status === 'SUCCESSFUL').length}
+                  </div>
+                </div>
+              </div>
+
+              <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm text-slate-300">
+                    <thead className="bg-slate-900/80 text-xs font-semibold uppercase text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="p-4">Member & Subscription</th>
+                        <th className="p-4">Attempt</th>
+                        <th className="p-4">Status</th>
+                        <th className="p-4">Next Retry</th>
+                        <th className="p-4">Failure Reason</th>
+                        <th className="p-4 text-right">Recovery</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
+                      {dunningList.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-8 text-center text-slate-500">
+                            Zero past due payments! All member accounts are currently healthy.
+                          </td>
+                        </tr>
+                      ) : (
+                        dunningList.map((d) => (
+                          <tr key={d.id} className="hover:bg-slate-900/40">
+                            <td className="p-4 font-bold text-white">
+                              {d.memberName}
+                              <span className="block text-[11px] text-slate-400 font-normal">
+                                {d.memberEmail} · {d.planName}
+                              </span>
+                            </td>
+                            <td className="p-4">
+                              <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-xs font-mono">
+                                {d.attemptNumber} / {d.maxAttempts}
+                              </span>
+                            </td>
+                            <td className="p-4">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border ${
+                                  d.status === 'SUCCESSFUL'
+                                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                                    : d.status === 'SCHEDULED'
+                                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                                    : d.status === 'EXHAUSTED'
+                                    ? 'bg-purple-500/10 text-purple-400 border-purple-500/30'
+                                    : 'bg-red-500/10 text-red-400 border-red-500/30'
+                                }`}
+                              >
+                                {d.status}
+                              </span>
+                            </td>
+                            <td className="p-4 text-slate-300">
+                              {d.nextRetryDate ? new Date(d.nextRetryDate).toLocaleString() : '—'}
+                            </td>
+                            <td className="p-4 text-slate-400 text-xs max-w-xs truncate">
+                              {d.failureReason || 'Card declined / Insufficient funds'}
+                            </td>
+                            <td className="p-4 text-right">
+                              {(d.status === 'SCHEDULED' || d.status === 'FAILED') && (
+                                <button
+                                  onClick={() => handleRetryDunning(d.id)}
+                                  className="px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                  <span>Retry Now</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SUB-VIEW 4: WEBHOOK LOGS & VERIFICATION */}
+          {revenueSubTab === 'webhooks' && (
+            <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
+              <div className="p-4 border-b border-slate-800/80 bg-slate-900/50 flex items-center justify-between">
+                <div>
+                  <h4 className="text-sm font-bold text-white flex items-center space-x-2">
+                    <Radio className="w-4 h-4 text-purple-400 animate-pulse" />
+                    <span>Cryptographically Verified Ingestion Queue</span>
+                  </h4>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Live HMAC-SHA256 signature verification & idempotent deduplication for Stripe & M-Pesa Daraja.
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm text-slate-300">
+                  <thead className="bg-slate-900/80 text-xs font-semibold uppercase text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="p-4">Gateway</th>
+                      <th className="p-4">Event ID / Hash</th>
+                      <th className="p-4">Type</th>
+                      <th className="p-4">Status</th>
+                      <th className="p-4">Timestamp</th>
+                      <th className="p-4 text-right">Raw Payload</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
+                    {webhookLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-8 text-center text-slate-500">
+                          No webhook payloads logged yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      webhookLogs.map((wh) => (
+                        <tr key={wh.id} className="hover:bg-slate-900/40">
+                          <td className="p-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                wh.gateway === 'STRIPE'
+                                  ? 'bg-purple-900/30 text-purple-300 border border-purple-700/50'
+                                  : 'bg-emerald-900/30 text-emerald-300 border border-emerald-700/50'
+                              }`}
+                            >
+                              {wh.gateway}
+                            </span>
+                          </td>
+                          <td className="p-4 font-mono text-cyan-400 max-w-[180px] truncate" title={wh.eventId}>
+                            {wh.eventId}
+                          </td>
+                          <td className="p-4 font-mono text-slate-200">{wh.eventType}</td>
+                          <td className="p-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                                wh.status === 'PROCESSED'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                  : wh.status === 'FAILED'
+                                  ? 'bg-red-500/10 text-red-400 border border-red-500/30'
+                                  : 'bg-blue-500/10 text-blue-400 border border-blue-500/30'
+                              }`}
+                            >
+                              {wh.status}
+                            </span>
+                          </td>
+                          <td className="p-4 text-slate-400">
+                            {new Date(wh.createdAt).toLocaleString()}
+                          </td>
+                          <td className="p-4 text-right">
+                            <button
+                              onClick={() => setSelectedWebhookPayload(wh.payload)}
+                              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Inspect</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Webhook Pagination */}
+              <div className="p-4 border-t border-slate-800/80 bg-slate-900/40 flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  Page {webhookPage + 1} of {Math.max(1, webhookTotalPages)}
+                </span>
+                <div className="flex items-center space-x-2">
+                  <button
+                    disabled={webhookPage === 0}
+                    onClick={() => setWebhookPage((prev) => Math.max(0, prev - 1))}
+                    className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Previous</span>
+                  </button>
+                  <button
+                    disabled={webhookPage >= webhookTotalPages - 1}
+                    onClick={() => setWebhookPage((prev) => prev + 1)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-800 hover:bg-slate-800 text-slate-300 disabled:opacity-40 flex items-center space-x-1"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1122,6 +1874,337 @@ export const AdminDashboardPage: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 1. FREEZE SUBSCRIPTION MODAL */}
+      {isFreezeModalOpen && subToFreeze && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
+            <div className="flex items-center space-x-2 text-sky-400 mb-3">
+              <PauseCircle className="w-5 h-5" />
+              <h3 className="text-lg font-bold text-white">Freeze Membership</h3>
+            </div>
+            <p className="text-xs text-slate-400 mb-4">
+              Freezing membership for <strong className="text-white">{subToFreeze.memberName}</strong> ({subToFreeze.planName}).
+              Active days will be saved and the pass expiry extended automatically upon resume.
+            </p>
+            <form onSubmit={handleFreezeSubscription} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Duration to Freeze (Days)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="180"
+                  required
+                  value={expectedResumeDays}
+                  onChange={(e) => setExpectedResumeDays(parseInt(e.target.value) || 14)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Reason for Freeze</label>
+                <select
+                  value={freezeReason}
+                  onChange={(e) => setFreezeReason(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                >
+                  <option value="Medical recovery / injury">Medical recovery / injury</option>
+                  <option value="Travel / Vacation">Travel / Vacation</option>
+                  <option value="Temporary relocation / work">Temporary relocation / work</option>
+                  <option value="Personal emergency">Personal emergency</option>
+                </select>
+              </div>
+              <div className="flex space-x-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsFreezeModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold shadow-lg shadow-sky-600/20"
+                >
+                  Confirm Freeze
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 2. CANCEL SUBSCRIPTION MODAL */}
+      {isCancelModalOpen && subToCancel && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
+            <div className="flex items-center space-x-2 text-red-400 mb-3">
+              <XCircle className="w-5 h-5" />
+              <h3 className="text-lg font-bold text-white">Cancel Subscription</h3>
+            </div>
+            <p className="text-xs text-slate-400 mb-4">
+              Cancelling subscription for <strong className="text-white">{subToCancel.memberName}</strong> ({subToCancel.planName}).
+            </p>
+            <form onSubmit={handleCancelSubscription} className="space-y-4">
+              <div className="bg-slate-900/60 p-3 rounded-xl border border-slate-800">
+                <label className="flex items-center space-x-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cancelImmediately}
+                    onChange={(e) => setCancelImmediately(e.target.checked)}
+                    className="rounded border-slate-700 text-red-600 focus:ring-0"
+                  />
+                  <div>
+                    <span className="text-xs font-semibold text-white block">Cancel Immediately</span>
+                    <span className="text-[11px] text-slate-400 block">
+                      {cancelImmediately
+                        ? 'Revokes gym access immediately.'
+                        : 'Retains access until current billing period ends on ' + subToCancel.endDate + '.'}
+                    </span>
+                  </div>
+                </label>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Cancellation Reason</label>
+                <input
+                  type="text"
+                  required
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                  placeholder="Relocation, cost, dissatisfaction, etc."
+                />
+              </div>
+              <div className="flex space-x-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsCancelModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
+                >
+                  Keep Active
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold shadow-lg shadow-red-600/20"
+                >
+                  Confirm Cancellation
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 3. UPGRADE & PRORATION MODAL */}
+      {isUpgradeModalOpen && subToUpgrade && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="glass-panel w-full max-w-lg p-6 rounded-3xl border border-slate-800 shadow-2xl">
+            <div className="flex items-center space-x-2 text-purple-400 mb-3">
+              <TrendingUp className="w-5 h-5" />
+              <h3 className="text-lg font-bold text-white">Upgrade Plan with Proration</h3>
+            </div>
+            <p className="text-xs text-slate-400 mb-4">
+              Select a new membership tier for <strong className="text-white">{subToUpgrade.memberName}</strong>.
+              Remaining days from current plan are credited toward the new tier.
+            </p>
+            <form onSubmit={handleUpgradeSubscription} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Target Plan</label>
+                <select
+                  value={upgradeTargetPlanId}
+                  onChange={(e) => {
+                    setUpgradeTargetPlanId(e.target.value);
+                    if (subToUpgrade && e.target.value) {
+                      fetchProrationPreview(subToUpgrade.id, e.target.value);
+                    }
+                  }}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                >
+                  {plans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — ${p.price.toFixed(2)} ({p.durationDays} days)
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Proration Preview Breakdown */}
+              {isProrationLoading ? (
+                <div className="p-4 bg-slate-900/60 rounded-xl border border-slate-800 text-center text-xs text-slate-400">
+                  Calculating proration credit...
+                </div>
+              ) : prorationPreview ? (
+                <div className="p-4 bg-slate-900/60 rounded-xl border border-slate-800 space-y-2 text-xs">
+                  <div className="flex justify-between text-slate-400">
+                    <span>Current Plan Credit ({prorationPreview.remainingDays} days unused @ ${prorationPreview.dailyRate.toFixed(2)}/day):</span>
+                    <span className="text-emerald-400 font-semibold">-${prorationPreview.unusedCredit.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-slate-400">
+                    <span>New Plan Price ({prorationPreview.newPlanName}):</span>
+                    <span className="text-white font-semibold">${prorationPreview.newPlanPrice.toFixed(2)}</span>
+                  </div>
+                  <div className="pt-2 border-t border-slate-800 flex justify-between font-bold text-sm">
+                    <span className="text-white">Net Due Today:</span>
+                    <span className="text-purple-400">${prorationPreview.netChargeToday.toFixed(2)}</span>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="flex space-x-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsUpgradeModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-lg shadow-purple-600/20"
+                >
+                  Apply Upgrade & Invoice
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 4. RECORD COUNTER PAYMENT MODAL */}
+      {isPaymentModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
+            <div className="flex items-center space-x-2 text-emerald-400 mb-3">
+              <CreditCard className="w-5 h-5" />
+              <h3 className="text-lg font-bold text-white">Record Counter Payment</h3>
+            </div>
+            <p className="text-xs text-slate-400 mb-4">
+              Record in-person payment (Cash, Physical POS, or Wire) and immediately issue an official tax invoice and receipt.
+            </p>
+            <form onSubmit={handleRecordCounterPayment} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Select Member</label>
+                <select
+                  required
+                  value={counterPaymentMemberId}
+                  onChange={(e) => setCounterPaymentMemberId(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                >
+                  <option value="" disabled>Select a member...</option>
+                  {members.map((m) => (
+                    <option key={m.memberProfileId} value={m.memberProfileId}>
+                      {m.fullName} ({m.memberCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Select Plan</label>
+                <select
+                  required
+                  value={counterPaymentPlanId}
+                  onChange={(e) => {
+                    setCounterPaymentPlanId(e.target.value);
+                    const selected = plans.find((p) => p.id === e.target.value);
+                    if (selected) setCounterPaymentAmount(selected.price);
+                  }}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                >
+                  <option value="" disabled>Select a plan...</option>
+                  {plans.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — ${p.price.toFixed(2)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Amount ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={counterPaymentAmount}
+                    onChange={(e) => setCounterPaymentAmount(parseFloat(e.target.value) || 0)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Method</label>
+                  <select
+                    value={counterPaymentMethod}
+                    onChange={(e) => setCounterPaymentMethod(e.target.value as PaymentMethod)}
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                  >
+                    <option value="CASH">Cash</option>
+                    <option value="CARD">Physical POS Card</option>
+                    <option value="BANK_TRANSFER">Bank Wire Transfer</option>
+                    <option value="STRIPE">Stripe Counter</option>
+                    <option value="MPESA">M-Pesa Direct</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Notes / Reference (Optional)</label>
+                <input
+                  type="text"
+                  value={counterPaymentNotes}
+                  onChange={(e) => setCounterPaymentNotes(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
+                  placeholder="Receipt number, terminal auth code, etc."
+                />
+              </div>
+              <div className="flex space-x-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setIsPaymentModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-lg shadow-emerald-600/20"
+                >
+                  Record & Issue Invoice
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 5. WEBHOOK PAYLOAD INSPECTOR MODAL */}
+      {selectedWebhookPayload !== null && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="glass-panel w-full max-w-2xl p-6 rounded-3xl border border-slate-800 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white flex items-center space-x-2">
+                <Radio className="w-4 h-4 text-purple-400" />
+                <span>Raw Webhook Payload</span>
+              </h3>
+              <button
+                onClick={() => setSelectedWebhookPayload(null)}
+                className="text-slate-400 hover:text-white text-xs font-semibold px-2 py-1 bg-slate-800 rounded-lg"
+              >
+                Close
+              </button>
+            </div>
+            <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 overflow-x-auto max-h-96">
+              <pre className="text-[11px] font-mono text-emerald-400">
+                {(() => {
+                  try {
+                    return JSON.stringify(JSON.parse(selectedWebhookPayload), null, 2);
+                  } catch {
+                    return selectedWebhookPayload;
+                  }
+                })()}
+              </pre>
+            </div>
           </div>
         </div>
       )}

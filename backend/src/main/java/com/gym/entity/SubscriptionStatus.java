@@ -2,8 +2,10 @@ package com.gym.entity;
 
 public enum SubscriptionStatus {
     ACTIVE,
-    EXPIRING_SOON,
-    EXPIRED,
+    FROZEN,
+    PAST_DUE,
     CANCELLED,
+    EXPIRED,
+    EXPIRING_SOON,
     PENDING
 }

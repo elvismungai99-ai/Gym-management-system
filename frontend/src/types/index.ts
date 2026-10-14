@@ -1,7 +1,9 @@
 export type Role = 'ROLE_SUPER_ADMIN' | 'ROLE_ADMIN' | 'ROLE_TRAINER' | 'ROLE_MEMBER';
 export type UserStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
-export type SubscriptionStatus = 'ACTIVE' | 'EXPIRING_SOON' | 'EXPIRED' | 'NO_PLAN';
-export type PaymentMethod = 'CASH' | 'CARD' | 'BANK_TRANSFER';
+export type SubscriptionStatus = 'ACTIVE' | 'FROZEN' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED' | 'EXPIRING_SOON' | 'PENDING' | 'NO_PLAN';
+export type PaymentMethod = 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'STRIPE' | 'MPESA';
+export type InvoiceStatus = 'PAID' | 'PENDING' | 'PAST_DUE' | 'VOID' | 'REFUNDED';
+export type DunningStatus = 'SCHEDULED' | 'PROCESSING' | 'SUCCESSFUL' | 'FAILED' | 'EXHAUSTED';
 export type MuscleGroup = 'CHEST' | 'BACK' | 'LEGS' | 'SHOULDERS' | 'ARMS' | 'CORE' | 'CARDIO';
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
 
@@ -241,3 +243,102 @@ export interface DashboardStats {
   monthlyRevenue: number;
   expiringSoonCount: number;
 }
+
+export interface SubscriptionResponse {
+  id: string;
+  memberProfileId: string;
+  memberName: string;
+  memberCode: string;
+  planId: string;
+  planName: string;
+  planPrice: number;
+  startDate: string;
+  endDate: string;
+  status: SubscriptionStatus;
+  autoRenew: boolean;
+  billingCycle: string;
+  freezeStartDate?: string;
+  freezeEndDate?: string;
+  freezeReason?: string;
+  cancelAtPeriodEnd?: boolean;
+  cancelledAt?: string;
+  daysRemaining: number;
+}
+
+export interface InvoiceLineItemResponse {
+  id: string;
+  description: string;
+  quantity: number;
+  unitPrice: number;
+  amount: number;
+  isProratedCredit?: boolean;
+}
+
+export interface InvoiceResponse {
+  id: string;
+  invoiceNumber: string;
+  memberProfileId: string;
+  memberName: string;
+  memberCode: string;
+  planName: string;
+  subtotal: number;
+  discountAmount: number;
+  taxAmount: number;
+  totalAmount: number;
+  currency: string;
+  status: InvoiceStatus;
+  issueDate: string;
+  paidAt?: string;
+  paymentMethod: string;
+  lineItems: InvoiceLineItemResponse[];
+}
+
+export interface ProrationPreviewResponse {
+  subscriptionId: string;
+  currentPlanName: string;
+  currentPlanPrice: number;
+  remainingDays: number;
+  dailyRate: number;
+  unusedCredit: number;
+  newPlanName: string;
+  newPlanPrice: number;
+  netChargeToday: number;
+}
+
+export interface HostedCheckoutResponse {
+  sessionId: string;
+  checkoutUrl: string;
+  gateway: string;
+  currency: string;
+  amount: number;
+  expiresAt: string;
+  instructions?: string;
+}
+
+export interface DunningAttemptResponse {
+  id: string;
+  subscriptionId: string;
+  memberName: string;
+  memberEmail: string;
+  planName: string;
+  attemptNumber: number;
+  maxAttempts: number;
+  attemptDate: string;
+  nextRetryDate?: string;
+  status: DunningStatus;
+  failureReason?: string;
+}
+
+export interface WebhookEventResponse {
+  id: string;
+  gateway: string;
+  eventId: string;
+  idempotencyKey?: string;
+  eventType: string;
+  payload: string;
+  status: string;
+  processedAt?: string;
+  errorMessage?: string;
+  createdAt: string;
+}
+
