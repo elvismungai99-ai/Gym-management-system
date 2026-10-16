@@ -55,7 +55,10 @@ public class MpesaPaymentService {
 
     static final int DUPLICATE_PROMPT_WINDOW_SECONDS = 90;
     static final int FIRST_QUERY_AFTER_SECONDS = 8;
-    static final int MIN_QUERY_INTERVAL_SECONDS = 5;
+    /** Daraja (especially the sandbox) rate-limits STK Query, so status checks are spaced out. */
+    static final int MIN_QUERY_INTERVAL_SECONDS = 10;
+    /** After an HTTP 429 from Daraja, wait this long before asking again. */
+    static final int RATE_LIMIT_BACKOFF_SECONDS = 30;
     static final int EXPIRE_AFTER_MINUTES = 10;
     private static final Pattern RECEIPT = Pattern.compile("^[A-Z0-9]{10}$");
 
@@ -232,7 +235,13 @@ public class MpesaPaymentService {
         try {
             result = daraja.stkQuery(request.getCheckoutRequestId());
         } catch (MpesaException e) {
-            log.warn("[MPESA] Status check failed for {}: {}", request.getCheckoutRequestId(), e.getMessage());
+            if (e.isRateLimited()) {
+                // lastCheckedAt in the future pushes the next poll/reconcile back
+                request.setLastCheckedAt(LocalDateTime.now().plusSeconds(RATE_LIMIT_BACKOFF_SECONDS));
+                log.info("[MPESA] Daraja rate limit hit for {}; backing off {}s", request.getCheckoutRequestId(), RATE_LIMIT_BACKOFF_SECONDS);
+            } else {
+                log.warn("[MPESA] Status check failed for {}: {}", request.getCheckoutRequestId(), e.getMessage());
+            }
             expireIfStale(request);
             return requests.save(request);
         }

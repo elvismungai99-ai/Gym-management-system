@@ -241,6 +241,18 @@ public class MpesaPaymentVerificationRunner {
         when(h.daraja.stkQuery(anyString())).thenThrow(new MpesaException("x", "down", true));
         h.service.refresh(stale.getId());
         assertEquals(MpesaPaymentStatus.EXPIRED, stale.getStatus(), "Confirm: unconfirmed prompt expires after 10 minutes");
+
+        // Daraja rate limit (HTTP 429): back off instead of hammering the API
+        Fixture k = new Fixture();
+        MpesaPaymentRequest limited = k.store.get(k.service.initiate(k.membership("0712345678"), "alice@gym.com").getId());
+        limited.setCreatedAt(LocalDateTime.now().minusSeconds(30));
+        when(k.daraja.stkQuery(anyString())).thenThrow(new MpesaException("busy", "Daraja HTTP 429", true, true));
+        k.service.refresh(limited.getId());
+        assertTrue(limited.getLastCheckedAt().isAfter(LocalDateTime.now().plusSeconds(20)), "Rate limit: next check pushed ~30s into the future");
+        k.service.getStatus(limited.getId(), "alice@gym.com");
+        k.service.getStatus(limited.getId(), "alice@gym.com");
+        verify(k.daraja, times(1)).stkQuery(anyString());
+        assertTrue(limited.getStatus() == MpesaPaymentStatus.PENDING, "Rate limit: UI polls during back-off don't call Daraja; request stays pending");
     }
 
     private static void testCallbackSecurity() {

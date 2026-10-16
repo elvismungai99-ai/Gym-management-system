@@ -8,11 +8,22 @@ public class MpesaException extends RuntimeException {
 
     private final String userMessage;
     private final boolean transientFailure;
+    private final boolean rateLimited;
 
     public MpesaException(String userMessage, String technicalDetail, boolean transientFailure) {
+        this(userMessage, technicalDetail, transientFailure, false);
+    }
+
+    public MpesaException(String userMessage, String technicalDetail, boolean transientFailure, boolean rateLimited) {
         super(technicalDetail);
         this.userMessage = userMessage;
         this.transientFailure = transientFailure;
+        this.rateLimited = rateLimited;
+    }
+
+    /** Daraja answered HTTP 429 / spike arrest: callers must slow down. */
+    public boolean isRateLimited() {
+        return rateLimited;
     }
 
     public String getUserMessage() {

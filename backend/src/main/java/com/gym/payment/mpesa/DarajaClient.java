@@ -238,8 +238,9 @@ public class DarajaClient {
         } else {
             userMessage = "M-Pesa could not process the request: " + message;
         }
-        boolean transientFailure = status >= 500 || status == 429;
-        return new MpesaException(userMessage, "Daraja HTTP " + status + " " + code + " " + message, transientFailure);
+        boolean rateLimited = status == 429 || lower.contains("spike");
+        boolean transientFailure = status >= 500 || rateLimited;
+        return new MpesaException(userMessage, "Daraja HTTP " + status + " " + code + " " + message, transientFailure, rateLimited);
     }
 
     private JsonNode parseQuietly(String raw) {
