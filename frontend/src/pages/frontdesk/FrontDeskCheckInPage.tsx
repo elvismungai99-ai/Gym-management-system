@@ -9,16 +9,20 @@ import { useToast } from '../../components/ui/Toast';
 import { useAuth } from '../../context/AuthContext';
 import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { formatCurrency, formatTime } from '../../utils/format';
+import { MpesaPayment } from '../../components/payments/MpesaPayment';
+import { usePaymentOptions } from '../../hooks/usePaymentOptions';
 import { Search, UserCheck, CreditCard, Clock, ShieldAlert, ShieldCheck, User as UserIcon, X } from 'lucide-react';
 
-type PaymentChoice = 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'MPESA';
+/** Cash at the desk; M-Pesa PIN prompt to the member's phone; or an M-Pesa code they already paid. */
+type PaymentChoice = 'CASH' | 'MPESA_PROMPT' | 'MPESA_CODE';
 
-const PAYMENT_CHOICES: { value: PaymentChoice; label: string }[] = [
-  { value: 'CASH', label: 'Cash' },
-  { value: 'MPESA', label: 'M-Pesa' },
-  { value: 'CARD', label: 'Card' },
-  { value: 'BANK_TRANSFER', label: 'Bank' },
+const PAYMENT_CHOICES: { value: PaymentChoice; label: string; hint: string; needsMpesa?: boolean }[] = [
+  { value: 'CASH', label: 'Cash', hint: 'Cash received at the desk' },
+  { value: 'MPESA_PROMPT', label: 'M-Pesa prompt', hint: "Sends a PIN prompt to the member's phone", needsMpesa: true },
+  { value: 'MPESA_CODE', label: 'M-Pesa code', hint: 'Member already paid the Paybill/Till: enter the SMS code' },
 ];
+
+const MPESA_CODE_PATTERN = /^[A-Z0-9]{10}$/;
 
 interface DeniedState {
   member: MemberSearchResponse;
@@ -55,6 +59,9 @@ export const FrontDeskCheckInPage: React.FC = () => {
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentChoice>('CASH');
+  const [mpesaCode, setMpesaCode] = useState('');
+  const paymentOptions = usePaymentOptions();
+  const availableChoices = PAYMENT_CHOICES.filter((c) => !c.needsMpesa || paymentOptions?.mpesa);
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
 
   const loadTodayCheckIns = useCallback(async () => {
@@ -172,15 +179,29 @@ export const FrontDeskCheckInPage: React.FC = () => {
   const openRenewal = (member: MemberSearchResponse, admitAfter: boolean) => {
     setDenied(null);
     setAdmitAfterRenewal(admitAfter);
-    setPaymentMethod('CASH');
+    setPaymentMethod(paymentOptions?.mpesa ? 'MPESA_PROMPT' : 'CASH');
+    setMpesaCode('');
     setRenewMember(member);
   };
 
   const chosenPlan = useMemo(() => plans.find((p) => p.id === selectedPlanId), [plans, selectedPlanId]);
 
+  const afterRenewal = async (member: MemberSearchResponse, planName: string, detail?: string) => {
+    toast.success('Payment recorded', detail ?? `${member.fullName} renewed on ${planName}`);
+    setRenewMember(null);
+    if (admitAfterRenewal) {
+      await handleCheckIn(member);
+    } else {
+      refreshAfterChange();
+    }
+  };
+
+  const normalizedCode = mpesaCode.trim().toUpperCase();
+
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renewMember || !chosenPlan) return;
+    if (!renewMember || !chosenPlan || paymentMethod === 'MPESA_PROMPT') return;
+    if (paymentMethod === 'MPESA_CODE' && !MPESA_CODE_PATTERN.test(normalizedCode)) return;
 
     setIsProcessingPayment(true);
     try {
@@ -188,17 +209,11 @@ export const FrontDeskCheckInPage: React.FC = () => {
         memberProfileId: renewMember.memberProfileId,
         planId: chosenPlan.id,
         amount: chosenPlan.price,
-        paymentMethod,
+        paymentMethod: paymentMethod === 'MPESA_CODE' ? 'MPESA' : 'CASH',
+        mpesaReceipt: paymentMethod === 'MPESA_CODE' ? normalizedCode : undefined,
         notes: 'Front desk renewal',
       });
-      toast.success('Payment recorded', `${renewMember.fullName} renewed on ${chosenPlan.name}`);
-      const member = renewMember;
-      setRenewMember(null);
-      if (admitAfterRenewal) {
-        await handleCheckIn(member);
-      } else {
-        refreshAfterChange();
-      }
+      await afterRenewal(renewMember, chosenPlan.name);
     } catch (err) {
       toast.error('Payment could not be recorded', getErrorMessage(err));
     } finally {
@@ -530,14 +545,13 @@ export const FrontDeskCheckInPage: React.FC = () => {
         onClose={() => setRenewMember(null)}
         dismissible={!isProcessingPayment}
       >
-        <form onSubmit={handleRecordPayment} className="space-y-4">
+        <div className="space-y-4">
           <div>
             <label htmlFor="renew-plan" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
               Membership plan
             </label>
             <select
               id="renew-plan"
-              data-autofocus
               value={selectedPlanId}
               onChange={(e) => setSelectedPlanId(e.target.value)}
               className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm focus:outline-none focus:border-blue-500"
@@ -551,18 +565,21 @@ export const FrontDeskCheckInPage: React.FC = () => {
           </div>
 
           <fieldset>
-            <legend className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">Payment received by</legend>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="radiogroup">
-              {PAYMENT_CHOICES.map(({ value, label }) => (
+            <legend className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">How is the member paying?</legend>
+            <div className={`grid gap-2 ${availableChoices.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}`} role="radiogroup">
+              {availableChoices.map(({ value, label }) => (
                 <button
                   key={value}
                   type="button"
                   role="radio"
                   aria-checked={paymentMethod === value}
+                  data-autofocus={paymentMethod === value || undefined}
                   onClick={() => setPaymentMethod(value)}
-                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors focus-ring ${
+                  className={`py-2.5 px-2 rounded-xl text-xs font-semibold border transition-colors focus-ring ${
                     paymentMethod === value
-                      ? 'bg-blue-600 border-blue-500 text-white'
+                      ? value === 'CASH'
+                        ? 'bg-blue-600 border-blue-500 text-white'
+                        : 'bg-emerald-600 border-emerald-500 text-white'
                       : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-white'
                   }`}
                 >
@@ -570,34 +587,79 @@ export const FrontDeskCheckInPage: React.FC = () => {
                 </button>
               ))}
             </div>
+            <p className="text-[11px] text-slate-500 mt-1.5">
+              {availableChoices.find((c) => c.value === paymentMethod)?.hint}
+              {paymentOptions && !paymentOptions.mpesa && ' · M-Pesa prompts appear once Daraja keys are configured.'}
+            </p>
           </fieldset>
 
-          {chosenPlan && (
-            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-sm">
-              <span className="text-slate-400">Amount to collect</span>
-              <span className="font-bold text-white tabular-nums">{formatCurrency(chosenPlan.price)}</span>
-            </div>
-          )}
+          {paymentMethod === 'MPESA_PROMPT' && renewMember && chosenPlan ? (
+            <MpesaPayment
+              key={chosenPlan.id}
+              purpose="MEMBERSHIP"
+              planId={chosenPlan.id}
+              amount={chosenPlan.price}
+              memberProfileId={renewMember.memberProfileId}
+              defaultPhone={renewMember.phone ?? ''}
+              payerLabel="the member"
+              onSuccess={(res) => {
+                const member = renewMember;
+                window.setTimeout(() => afterRenewal(member, chosenPlan.name, `${member.fullName} paid by M-Pesa${res.mpesaReceipt ? ` (${res.mpesaReceipt})` : ''}`), 1200);
+              }}
+              onCancel={() => setRenewMember(null)}
+            />
+          ) : (
+            <form onSubmit={handleRecordPayment} className="space-y-4">
+              {paymentMethod === 'MPESA_CODE' && (
+                <div>
+                  <label htmlFor="mpesa-code" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+                    M-Pesa confirmation code
+                  </label>
+                  <input
+                    id="mpesa-code"
+                    value={mpesaCode}
+                    onChange={(e) => setMpesaCode(e.target.value.toUpperCase())}
+                    maxLength={10}
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    placeholder="e.g. QKJ4ABC123"
+                    className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-base font-mono tracking-widest placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                  />
+                  <p className="text-[11px] text-slate-500 mt-1">The 10-character code at the start of the member's M-Pesa SMS. Each code can be used once.</p>
+                </div>
+              )}
 
-          <div className="flex flex-col-reverse sm:flex-row gap-3 pt-4 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={() => setRenewMember(null)}
-              disabled={isProcessingPayment}
-              className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800 text-sm font-semibold focus-ring"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isProcessingPayment || !chosenPlan}
-              className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold shadow-lg shadow-blue-600/25 disabled:opacity-50 focus-ring"
-            >
-              {isProcessingPayment && <Spinner className="w-4 h-4" />}
-              {admitAfterRenewal ? 'Confirm & check in' : 'Confirm payment'}
-            </button>
-          </div>
-        </form>
+              {chosenPlan && (
+                <div className="flex items-center justify-between p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-sm">
+                  <span className="text-slate-400">{paymentMethod === 'CASH' ? 'Cash to collect' : 'Amount paid'}</span>
+                  <span className="font-bold text-white tabular-nums">{formatCurrency(chosenPlan.price)}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col-reverse sm:flex-row gap-3 pt-4 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setRenewMember(null)}
+                  disabled={isProcessingPayment}
+                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800 text-sm font-semibold focus-ring"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isProcessingPayment || !chosenPlan || (paymentMethod === 'MPESA_CODE' && !MPESA_CODE_PATTERN.test(normalizedCode))
+                  }
+                  className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold shadow-lg shadow-blue-600/25 disabled:opacity-50 focus-ring"
+                >
+                  {isProcessingPayment && <Spinner className="w-4 h-4" />}
+                  {admitAfterRenewal ? 'Confirm & check in' : 'Confirm payment'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </Modal>
     </div>
   );

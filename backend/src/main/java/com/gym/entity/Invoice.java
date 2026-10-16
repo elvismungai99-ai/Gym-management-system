@@ -54,7 +54,7 @@ public class Invoice {
 
     @Column(nullable = false, length = 10)
     @Builder.Default
-    private String currency = "USD";
+    private String currency = "KES";
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 50)

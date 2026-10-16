@@ -51,7 +51,7 @@ public class Payment {
 
     @Column(length = 10)
     @Builder.Default
-    private String currency = "USD";
+    private String currency = "KES";
 
     @CreationTimestamp
     @Column(nullable = false, updatable = false)

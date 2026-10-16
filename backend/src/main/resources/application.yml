@@ -16,6 +16,10 @@ server:
         secure: true
 
 spring:
+  # Local secrets (Daraja keys, JWT secret, SMTP) live in backend/.env, which git ignores.
+  # Format: KEY=value per line, e.g. MPESA_CONSUMER_KEY=...
+  config:
+    import: "optional:file:./.env[.properties]"
   profiles:
     active: ${SPRING_PROFILES_ACTIVE:dev}
   application:
@@ -72,22 +76,26 @@ app:
 gym:
   check-in:
     duplicate-window-minutes: 10
+  lifecycle:
+    # Expire lapsed memberships, lift finished freezes, send renewal reminders (EAT)
+    daily-cron: "0 0 6 * * ?"
   payment:
-    # LIVE refuses simulated gateways; only dev runs in SIMULATION
-    mode: "${PAYMENT_MODE:LIVE}"
-    default-gateway: "${DEFAULT_PAYMENT_GATEWAY:STRIPE}"
-    stripe:
-      secret-key: "${STRIPE_SECRET_KEY:sk_test_demo_placeholder}"
-      webhook-secret: "${STRIPE_WEBHOOK_SECRET:whsec_demo_placeholder}"
+    # Payments are Cash (front desk) or M-Pesa (Daraja STK Push). Leave the Daraja keys
+    # empty to run cash-only; M-Pesa appears automatically once they are set.
     mpesa:
-      business-short-code: "${MPESA_SHORTCODE:174379}"
-      passkey: "${MPESA_PASSKEY:bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919}"
-      security-credential: "${MPESA_SECURITY_CREDENTIAL:demo_mpesa_secret}"
-      # Secret appended to the Daraja CallBackURL as ?token=...; callbacks without it are rejected
+      environment: "${MPESA_ENVIRONMENT:sandbox}"          # sandbox | production
+      consumer-key: "${MPESA_CONSUMER_KEY:}"
+      consumer-secret: "${MPESA_CONSUMER_SECRET:}"
+      short-code: "${MPESA_SHORTCODE:}"                    # sandbox: 174379
+      passkey: "${MPESA_PASSKEY:}"
+      transaction-type: "${MPESA_TRANSACTION_TYPE:CustomerPayBillOnline}"  # or CustomerBuyGoodsOnline (Till)
+      party-b: "${MPESA_PARTY_B:}"                         # Till number for Buy Goods; defaults to short code
+      account-reference: "${MPESA_ACCOUNT_REFERENCE:ApexGym}"
+      # Optional public HTTPS callback (e.g. ngrok). Without it payments are confirmed by polling.
+      callback-url: "${MPESA_CALLBACK_URL:}"
       callback-token: "${MPESA_CALLBACK_TOKEN:}"
-      # Optional comma-separated Safaricom callback source IPs
       allowed-ips: "${MPESA_ALLOWED_IPS:}"
-
+      reconcile-interval-ms: 30000
 ---
 spring:
   config:
@@ -119,12 +127,6 @@ app:
       secure: ${REFRESH_COOKIE_SECURE:false}
   mail:
     log-links: true
-
-gym:
-  payment:
-    mode: "${PAYMENT_MODE:SIMULATION}"
-    mpesa:
-      callback-token: "${MPESA_CALLBACK_TOKEN:dev-mpesa-callback-token}"
 
 ---
 spring:

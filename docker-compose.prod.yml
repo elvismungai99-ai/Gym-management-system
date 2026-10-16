@@ -35,13 +35,20 @@ services:
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       FRONTEND_URL: ${FRONTEND_URL:?FRONTEND_URL is required}
       CORS_ALLOWED_ORIGINS: ${FRONTEND_URL}
-      PAYMENT_MODE: LIVE
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       MAIL_FROM: ${MAIL_FROM:-ApexGym <no-reply@example.com>}
+      MPESA_ENVIRONMENT: ${MPESA_ENVIRONMENT:-production}
+      MPESA_CONSUMER_KEY: ${MPESA_CONSUMER_KEY:-}
+      MPESA_CONSUMER_SECRET: ${MPESA_CONSUMER_SECRET:-}
+      MPESA_SHORTCODE: ${MPESA_SHORTCODE:-}
+      MPESA_PASSKEY: ${MPESA_PASSKEY:-}
+      MPESA_TRANSACTION_TYPE: ${MPESA_TRANSACTION_TYPE:-CustomerPayBillOnline}
+      MPESA_PARTY_B: ${MPESA_PARTY_B:-}
+      MPESA_CALLBACK_URL: ${MPESA_CALLBACK_URL:-}
       MPESA_CALLBACK_TOKEN: ${MPESA_CALLBACK_TOKEN:-}
       MPESA_ALLOWED_IPS: ${MPESA_ALLOWED_IPS:-}
     read_only: true
@@ -55,7 +62,7 @@ services:
     build:
       context: ./frontend
       args:
-        VITE_CURRENCY: ${VITE_CURRENCY:-USD}
+        VITE_CURRENCY: ${VITE_CURRENCY:-KES}
     restart: unless-stopped
     depends_on: [backend]
     ports:

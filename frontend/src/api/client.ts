@@ -24,8 +24,9 @@ import {
   SubscriptionResponse,
   InvoiceResponse,
   ProrationPreviewResponse,
-  HostedCheckoutResponse,
-  DunningAttemptResponse,
+  PaymentOptions,
+  MpesaPaymentStatusResponse,
+  MpesaPaymentPurpose,
   WebhookEventResponse,
   ApiErrorResponse,
 } from '../types';
@@ -331,37 +332,36 @@ export const billingApi = {
     const res = await api.post<MembershipPlan>('/billing/plans', payload);
     return res.data;
   },
-  getGateways: async (): Promise<string[]> => {
-    const res = await api.get<string[]>('/billing/gateways');
+  getPaymentOptions: async (): Promise<PaymentOptions> => {
+    const res = await api.get<PaymentOptions>('/billing/payment-options');
     return res.data;
   },
-  createHostedCheckout: async (payload: {
+  // M-Pesa STK push: sends a PIN prompt to the payer's phone
+  sendMpesaPrompt: async (payload: {
+    purpose: MpesaPaymentPurpose;
     planId: string;
-    gateway: string;
-    phone?: string;
-    currency?: string;
-  }): Promise<HostedCheckoutResponse> => {
-    const res = await api.post<HostedCheckoutResponse>('/billing/checkout/hosted', payload);
+    phone: string;
+    memberProfileId?: string;
+    subscriptionId?: string;
+  }): Promise<MpesaPaymentStatusResponse> => {
+    const res = await api.post<MpesaPaymentStatusResponse>('/billing/mpesa/stk-push', payload);
     return res.data;
   },
-  chargeTokenizedCard: async (payload: {
-    planId: string;
-    paymentMethodToken: string;
-    cardBrand?: string;
-    cardLast4?: string;
-    expMonth?: number;
-    expYear?: number;
-    gateway?: string;
-  }): Promise<PaymentResponse> => {
-    const res = await api.post<PaymentResponse>('/billing/checkout/tokenize', payload);
+  getMpesaStatus: async (id: string): Promise<MpesaPaymentStatusResponse> => {
+    const res = await api.get<MpesaPaymentStatusResponse>(`/billing/mpesa/requests/${id}`);
+    return res.data;
+  },
+  getMpesaRequests: async (params?: { page?: number; size?: number }): Promise<PagedResponse<MpesaPaymentStatusResponse>> => {
+    const res = await api.get<PagedResponse<MpesaPaymentStatusResponse>>('/billing/mpesa/requests', { params });
     return res.data;
   },
   recordPayment: async (payload: {
     memberProfileId: string;
     planId: string;
-    amount: number;
-    paymentMethod: string;
-    gateway?: string;
+    amount?: number;
+    /** CASH, or MPESA for a Paybill/Till payment already made (requires mpesaReceipt). */
+    paymentMethod: 'CASH' | 'MPESA';
+    mpesaReceipt?: string;
     notes?: string;
   }): Promise<PaymentResponse> => {
     const res = await api.post<PaymentResponse>('/billing/payments', payload);
@@ -424,10 +424,8 @@ export const billingApi = {
     });
     return res.data;
   },
-  upgradePlan: async (
-    subscriptionId: string,
-    payload: { newPlanId: string; paymentMethodToken?: string; gateway?: string }
-  ): Promise<SubscriptionResponse> => {
+  /** Staff only: plan change paid in cash at the desk. */
+  upgradePlanWithCash: async (subscriptionId: string, payload: { newPlanId: string }): Promise<SubscriptionResponse> => {
     const res = await api.post<SubscriptionResponse>(`/billing/subscriptions/${subscriptionId}/upgrade`, payload);
     return res.data;
   },
@@ -447,15 +445,6 @@ export const billingApi = {
     payload: { immediately?: boolean; reason: string }
   ): Promise<SubscriptionResponse> => {
     const res = await api.post<SubscriptionResponse>(`/billing/subscriptions/${subscriptionId}/cancel`, payload);
-    return res.data;
-  },
-  // Dunning Retries
-  getDunningAttempts: async (): Promise<DunningAttemptResponse[]> => {
-    const res = await api.get<DunningAttemptResponse[]>('/billing/dunning');
-    return res.data;
-  },
-  retryDunning: async (id: string): Promise<DunningAttemptResponse> => {
-    const res = await api.post<DunningAttemptResponse>(`/billing/dunning/${id}/retry`);
     return res.data;
   },
 };

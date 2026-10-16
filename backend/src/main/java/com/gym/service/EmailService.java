@@ -78,14 +78,16 @@ public class EmailService {
                 link);
     }
 
-    public void sendPaymentFailedNotice(String toEmail, String memberName, String planName, LocalDate nextRetryDate) {
-        deliver(toEmail, "Action needed: your ApexGym payment did not go through",
+    public void sendRenewalReminder(String toEmail, String memberName, String planName, LocalDate endDate, java.math.BigDecimal price) {
+        boolean lastDay = endDate != null && !endDate.isAfter(LocalDate.now());
+        deliver(toEmail, lastDay ? "Your ApexGym membership ends today" : "Your ApexGym membership ends soon",
                 "Hi " + (memberName != null ? memberName : "there") + ",\n\n" +
-                "We couldn't process the renewal payment for your " + planName + " membership.\n" +
-                (nextRetryDate != null ? "We'll automatically try again on " + nextRetryDate + ".\n" : "") +
-                "\nTo avoid any interruption to your gym access, please update your payment method in the member portal:\n\n" +
+                "Your " + planName + " membership " + (lastDay ? "ends today" : "ends on " + endDate) + ".\n\n" +
+                "Renew in seconds with M-Pesa from the member portal (you'll get a payment prompt on your phone)," +
+                " or pay cash at the front desk:\n\n" +
                 frontendUrl + "/member\n\n" +
-                "Thank you,\nThe ApexGym Team",
+                (price != null ? "Renewal price: KES " + price.stripTrailingZeros().toPlainString() + "\n\n" : "") +
+                "See you at the gym,\nThe ApexGym Team",
                 null);
     }
 

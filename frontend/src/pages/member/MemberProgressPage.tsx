@@ -2,6 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { monitoringApi, workoutApi, memberApi, billingApi, getErrorMessage } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
+import { Modal } from '../../components/ui/Modal';
+import { MpesaPayment } from '../../components/payments/MpesaPayment';
+import { usePaymentOptions } from '../../hooks/usePaymentOptions';
+import { formatCurrency } from '../../utils/format';
 import {
   BodyMetric,
   WorkoutRoutine,
@@ -9,6 +13,7 @@ import {
   InvoiceResponse,
   MembershipPlan,
   ProrationPreviewResponse,
+  MpesaPaymentStatusResponse,
 } from '../../types';
 import {
   LineChart,
@@ -36,7 +41,6 @@ import {
   PlayCircle,
   XCircle,
   TrendingUp,
-  ShieldCheck,
   Smartphone,
   ExternalLink,
   Clock,
@@ -66,10 +70,9 @@ export const MemberProgressPage: React.FC = () => {
   const [myInvoices, setMyInvoices] = useState<InvoiceResponse[]>([]);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
-  const [checkoutGateway, setCheckoutGateway] = useState<'STRIPE' | 'MPESA'>('STRIPE');
-  const [mpesaPhone, setMpesaPhone] = useState(user?.phone ?? '');
-  const [isCheckoutLoading, setIsCheckoutLoading] = useState(false);
-  const [checkoutResult, setCheckoutResult] = useState<string | null>(null);
+  const paymentOptions = usePaymentOptions();
+  /** Bumped after each payment so the M-Pesa form resets for the next purchase. */
+  const [checkoutKey, setCheckoutKey] = useState(0);
 
   // Freeze Modal State
   const [isFreezeModalOpen, setIsFreezeModalOpen] = useState(false);
@@ -168,30 +171,10 @@ export const MemberProgressPage: React.FC = () => {
     }
   };
 
-  const handleInitiateCheckout = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedPlanId) return;
-    setIsCheckoutLoading(true);
-    setCheckoutResult(null);
-    try {
-      const res = await billingApi.createHostedCheckout({
-        planId: selectedPlanId,
-        gateway: checkoutGateway,
-        phone: checkoutGateway === 'MPESA' ? mpesaPhone : undefined,
-      });
-
-      if (checkoutGateway === 'STRIPE') {
-        setCheckoutResult(`Hosted Checkout Session initialized! Redirecting to secure gateway... (URL: ${res.checkoutUrl})`);
-      } else {
-        setCheckoutResult(`M-Pesa STK push dispatched to ${mpesaPhone}! Enter your PIN on your mobile device to complete payment.`);
-      }
-      loadBillingData();
-    } catch (err: any) {
-      toast.error('Checkout failed', getErrorMessage(err));
-      setFeedback(null);
-    } finally {
-      setIsCheckoutLoading(false);
-    }
+  const handlePaymentConfirmed = (res: MpesaPaymentStatusResponse) => {
+    toast.success('Payment received', res.mpesaReceipt ? `M-Pesa ref ${res.mpesaReceipt}` : res.message);
+    loadBillingData();
+    window.setTimeout(() => setCheckoutKey((k) => k + 1), 2500);
   };
 
   const handleFreeze = async (e: React.FormEvent) => {
@@ -275,21 +258,13 @@ export const MemberProgressPage: React.FC = () => {
     }
   };
 
-  const handleConfirmUpgrade = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeSubscription || !upgradeTargetPlanId) return;
-    try {
-      await billingApi.upgradePlan(activeSubscription.id, {
-        newPlanId: upgradeTargetPlanId,
-      });
-      setIsUpgradeModalOpen(false);
-      setFeedback('Membership successfully upgraded with unused credit applied!');
-      setTimeout(() => setFeedback(null), 3500);
-      loadBillingData();
-    } catch (err: any) {
-      toast.error('Failed to apply upgrade', getErrorMessage(err));
-    }
+  const handleUpgradeConfirmed = (res: MpesaPaymentStatusResponse) => {
+    toast.success('Membership upgraded', res.message);
+    loadBillingData();
+    window.setTimeout(() => setIsUpgradeModalOpen(false), 1500);
   };
+
+  const selectedPlan = plans.find((p) => p.id === selectedPlanId);
 
   const latestMetric = metrics.length > 0 ? metrics[metrics.length - 1] : null;
   const firstMetric = metrics.length > 0 ? metrics[0] : null;
@@ -609,124 +584,64 @@ export const MemberProgressPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Online Hosted Checkout & Card Tokenization */}
+          {/* Buy or renew with M-Pesa */}
           <div className="glass-panel p-6 rounded-3xl border border-slate-800 space-y-6">
             <div>
               <div className="flex items-center space-x-2 text-emerald-400 mb-1">
-                <ShieldCheck className="w-5 h-5" />
-                <h3 className="text-lg font-bold text-white">Purchase or Renew Pass</h3>
+                <Smartphone className="w-5 h-5" aria-hidden />
+                <h3 className="text-lg font-bold text-white">Buy or renew your membership</h3>
               </div>
               <p className="text-xs text-slate-400">
-                PCI-DSS Level 1 Compliant. Card data is tokenized securely and never touches our servers.
+                Pay instantly with M-Pesa: you'll get a prompt on your phone to enter your PIN. You can also pay cash at the front desk.
               </p>
             </div>
 
-            <form onSubmit={handleInitiateCheckout} className="space-y-6">
-              {/* Plan Picker Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {plans.map((p) => (
-                  <div
-                    key={p.id}
-                    onClick={() => setSelectedPlanId(p.id)}
-                    className={`p-5 rounded-2xl border cursor-pointer transition-all ${
-                      selectedPlanId === p.id
-                        ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
-                        : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex justify-between items-start mb-2">
-                      <h4 className="font-bold text-white text-sm">{p.name}</h4>
-                      {p.isPopular && (
-                        <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-bold">
-                          Best Value
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-400 line-clamp-2 mb-4">{p.description}</p>
-                    <div className="flex items-baseline space-x-1">
-                      <span className="text-2xl font-black text-white">${p.price.toFixed(2)}</span>
-                      <span className="text-xs text-slate-400">/ {p.durationDays} days</span>
-                    </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4" role="radiogroup" aria-label="Membership plan">
+              {plans.map((p) => (
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selectedPlanId === p.id}
+                  key={p.id}
+                  onClick={() => setSelectedPlanId(p.id)}
+                  className={`text-left p-5 rounded-2xl border transition-all focus-ring ${
+                    selectedPlanId === p.id
+                      ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
+                      : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex justify-between items-start mb-2">
+                    <h4 className="font-bold text-white text-sm">{p.name}</h4>
+                    {p.isPopular && (
+                      <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-bold">Best Value</span>
+                    )}
                   </div>
-                ))}
+                  <p className="text-xs text-slate-400 line-clamp-2 mb-4">{p.description}</p>
+                  <div className="flex items-baseline space-x-1">
+                    <span className="text-2xl font-black text-white">{formatCurrency(p.price)}</span>
+                    <span className="text-xs text-slate-400">/ {p.durationDays} days</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {paymentOptions && !paymentOptions.mpesa ? (
+              <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 text-sm text-slate-300">
+                Online M-Pesa payments aren't available yet. Please pay cash or M-Pesa at the front desk.
               </div>
-
-              {/* Gateway Selector */}
-              <div className="space-y-3">
-                <label className="block text-xs font-semibold text-slate-300 uppercase">
-                  Select Secure Payment Method
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div
-                    onClick={() => setCheckoutGateway('STRIPE')}
-                    className={`p-4 rounded-2xl border cursor-pointer flex items-center space-x-3 transition-all ${
-                      checkoutGateway === 'STRIPE'
-                        ? 'border-blue-500 bg-blue-500/10'
-                        : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
-                    }`}
-                  >
-                    <CreditCard className="w-6 h-6 text-blue-400" />
-                    <div>
-                      <h5 className="font-bold text-white text-xs">Stripe Hosted Checkout / Card Tokenization</h5>
-                      <p className="text-[11px] text-slate-400">Supports Visa, Mastercard, Apple Pay, Google Pay</p>
-                    </div>
-                  </div>
-
-                  <div
-                    onClick={() => setCheckoutGateway('MPESA')}
-                    className={`p-4 rounded-2xl border cursor-pointer flex items-center space-x-3 transition-all ${
-                      checkoutGateway === 'MPESA'
-                        ? 'border-emerald-500 bg-emerald-500/10'
-                        : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
-                    }`}
-                  >
-                    <Smartphone className="w-6 h-6 text-emerald-400" />
-                    <div>
-                      <h5 className="font-bold text-white text-xs">M-Pesa Mobile Money (Daraja STK Push)</h5>
-                      <p className="text-[11px] text-slate-400">Prompt directly sent to your phone</p>
-                    </div>
-                  </div>
-                </div>
+            ) : selectedPlan ? (
+              <div className="max-w-md">
+                <MpesaPayment
+                  key={`${selectedPlan.id}-${checkoutKey}`}
+                  purpose="MEMBERSHIP"
+                  planId={selectedPlan.id}
+                  amount={selectedPlan.price}
+                  defaultPhone={user?.phone ?? ''}
+                  payerLabel="you"
+                  onSuccess={handlePaymentConfirmed}
+                />
               </div>
-
-              {checkoutGateway === 'MPESA' && (
-                <div className="max-w-sm space-y-1">
-                  <label className="block text-xs font-semibold text-slate-300">
-                    M-Pesa Safaricom Phone Number
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    value={mpesaPhone}
-                    onChange={(e) => setMpesaPhone(e.target.value)}
-                    placeholder="254712345678"
-                    className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-emerald-500 font-mono"
-                  />
-                  <span className="text-[11px] text-slate-500 block">Format: 254XXXXXXXXX</span>
-                </div>
-              )}
-
-              {checkoutResult && (
-                <div className="p-4 rounded-2xl bg-blue-500/15 border border-blue-500/30 text-blue-300 text-xs">
-                  {checkoutResult}
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={isCheckoutLoading}
-                className="px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/25 flex items-center space-x-2 transition-all disabled:opacity-50"
-              >
-                {isCheckoutLoading ? (
-                  <span>Processing Checkout...</span>
-                ) : (
-                  <>
-                    <CreditCard className="w-4 h-4" />
-                    <span>Proceed to Secure Checkout</span>
-                  </>
-                )}
-              </button>
-            </form>
+            ) : null}
           </div>
 
           {/* Tax Invoices & Downloadable PDF Receipts */}
@@ -771,7 +686,7 @@ export const MemberProgressPage: React.FC = () => {
                           {new Date(inv.issueDate || inv.paidAt || Date.now()).toLocaleDateString()}
                         </td>
                         <td className="p-3.5 text-slate-200">{inv.planName}</td>
-                        <td className="p-3.5 font-bold text-emerald-400">${inv.totalAmount.toFixed(2)}</td>
+                        <td className="p-3.5 font-bold text-emerald-400">{formatCurrency(inv.totalAmount)}</td>
                         <td className="p-3.5">
                           <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-[10px] font-semibold">
                             {inv.paymentMethod}
@@ -938,72 +853,74 @@ export const MemberProgressPage: React.FC = () => {
       )}
 
       {/* UPGRADE MODAL */}
-      {isUpgradeModalOpen && activeSubscription && (
-        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
-            <div className="flex items-center space-x-2 text-purple-400 mb-3">
-              <TrendingUp className="w-5 h-5" />
-              <h3 className="text-lg font-bold text-white">Upgrade Pass with Proration</h3>
-            </div>
-            <p className="text-xs text-slate-400 mb-4">
-              Your remaining active days will be automatically credited toward the price of your new plan.
-            </p>
-            <form onSubmit={handleConfirmUpgrade} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Select New Tier</label>
-                <select
-                  value={upgradeTargetPlanId}
-                  onChange={(e) => handleTargetPlanChange(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
-                >
-                  {plans.map((p) => (
+      <Modal
+        open={isUpgradeModalOpen && !!activeSubscription}
+        title="Change plan"
+        description="Your remaining days are credited toward the new plan. You only pay the difference."
+        onClose={() => setIsUpgradeModalOpen(false)}
+      >
+        {activeSubscription && (
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="upgrade-plan" className="block text-xs font-semibold text-slate-300 uppercase mb-1">
+                New plan
+              </label>
+              <select
+                id="upgrade-plan"
+                value={upgradeTargetPlanId}
+                onChange={(e) => handleTargetPlanChange(e.target.value)}
+                className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm"
+              >
+                {plans
+                  .filter((p) => p.id !== activeSubscription.planId)
+                  .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} — ${p.price.toFixed(2)} ({p.durationDays} days)
+                      {p.name} — {formatCurrency(p.price)} ({p.durationDays} days)
                     </option>
                   ))}
-                </select>
-              </div>
+              </select>
+            </div>
 
-              {isProrationLoading ? (
-                <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800 text-center text-xs text-slate-400">
-                  Calculating proration credit...
-                </div>
-              ) : prorationPreview ? (
+            {isProrationLoading ? (
+              <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800 text-center text-xs text-slate-400">
+                Calculating your credit…
+              </div>
+            ) : prorationPreview ? (
+              <>
                 <div className="p-3 bg-slate-900/60 rounded-xl border border-slate-800 space-y-1.5 text-xs">
                   <div className="flex justify-between text-slate-400">
-                    <span>Unused Credit ({prorationPreview.remainingDays} days):</span>
-                    <span className="text-emerald-400 font-semibold">-${prorationPreview.unusedCredit.toFixed(2)}</span>
+                    <span>Credit for {prorationPreview.remainingDays} unused days</span>
+                    <span className="text-emerald-400 font-semibold">−{formatCurrency(prorationPreview.unusedCredit)}</span>
                   </div>
                   <div className="flex justify-between text-slate-400">
-                    <span>New Tier Price:</span>
-                    <span className="text-white font-semibold">${prorationPreview.newPlanPrice.toFixed(2)}</span>
+                    <span>New plan price</span>
+                    <span className="text-white font-semibold">{formatCurrency(prorationPreview.newPlanPrice)}</span>
                   </div>
                   <div className="pt-1.5 border-t border-slate-800 flex justify-between font-bold">
-                    <span className="text-white">Amount Due Today:</span>
-                    <span className="text-purple-400">${prorationPreview.netChargeToday.toFixed(2)}</span>
+                    <span className="text-white">To pay today</span>
+                    <span className="text-purple-400">{formatCurrency(prorationPreview.netChargeToday)}</span>
                   </div>
                 </div>
-              ) : null}
-
-              <div className="flex space-x-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsUpgradeModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-lg shadow-purple-600/20"
-                >
-                  Confirm & Switch Tier
-                </button>
-              </div>
-            </form>
+                {paymentOptions?.mpesa || prorationPreview.netChargeToday === 0 ? (
+                  <MpesaPayment
+                    key={upgradeTargetPlanId}
+                    purpose="UPGRADE"
+                    planId={upgradeTargetPlanId}
+                    subscriptionId={activeSubscription.id}
+                    amount={prorationPreview.netChargeToday}
+                    defaultPhone={user?.phone ?? ''}
+                    payerLabel="you"
+                    onSuccess={handleUpgradeConfirmed}
+                    onCancel={() => setIsUpgradeModalOpen(false)}
+                  />
+                ) : (
+                  <p className="text-sm text-slate-300">Please ask the front desk to change your plan.</p>
+                )}
+              </>
+            ) : null}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
       {/* CANCEL MODAL */}
       {isCancelModalOpen && activeSubscription && (

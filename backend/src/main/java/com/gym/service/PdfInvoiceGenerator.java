@@ -27,7 +27,7 @@ public class PdfInvoiceGenerator {
         String invoiceNumber = escapePdfText(invoice.getInvoiceNumber());
         String issueDate = invoice.getIssueDate() != null ? invoice.getIssueDate().format(DATE_FORMATTER) : "N/A";
         String status = invoice.getStatus().name();
-        String currency = invoice.getCurrency() != null ? invoice.getCurrency() : "USD";
+        String currency = invoice.getCurrency() != null ? invoice.getCurrency() : "KES";
 
         // Build PDF Content Stream Instructions
         StringBuilder stream = new StringBuilder();

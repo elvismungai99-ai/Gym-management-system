@@ -3,21 +3,17 @@ package com.gym.controller;
 import com.gym.config.ClientIpResolver;
 import com.gym.entity.WebhookEvent;
 import com.gym.exception.WebhookVerificationException;
-import com.gym.gateway.WebhookHeaders;
+import com.gym.payment.mpesa.MpesaPaymentService;
+import com.gym.repository.WebhookEventRepository;
 import jakarta.servlet.http.HttpServletRequest;
-import com.gym.service.WebhookService;
-import com.gym.service.WebhookService.WebhookProcessResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 
 @Slf4j
@@ -26,63 +22,42 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class WebhookController {
 
-    private final WebhookService webhookService;
+    private final MpesaPaymentService mpesaPaymentService;
+    private final WebhookEventRepository webhookEventRepository;
     private final ClientIpResolver clientIpResolver;
 
     /**
-     * Public gateway webhook receiver.
-     *
-     * Authenticity is verified by the gateway implementation (Stripe HMAC signature, M-Pesa
-     * callback secret + optional IP allowlist). Responses are deliberately terse: rejected
-     * calls learn nothing about why they failed.
-     *  - 200: processed (or idempotent duplicate)
-     *  - 400: failed verification (gateways should not retry)
-     *  - 500: verified but processing failed (gateways retry)
+     * Safaricom Daraja STK callback. Register the CallBackURL as
+     * {@code https://<public-host>/api/v1/webhooks/mpesa?token=<MPESA_CALLBACK_TOKEN>}.
+     * Optional for local installs (payments are confirmed by polling).
+     *  - 200: accepted (Daraja's expected {"ResultCode":0} acknowledgement)
+     *  - 400: failed verification
+     *  - 500: verified but processing failed (Safaricom retries)
      */
-    @PostMapping("/{gateway}")
-    public ResponseEntity<?> handleWebhook(
-            @PathVariable String gateway,
+    @PostMapping("/mpesa")
+    public ResponseEntity<Map<String, Object>> mpesaCallback(
             @RequestBody String rawPayload,
-            @RequestHeader Map<String, String> headers,
-            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
-            @RequestParam(value = "token", required = false) String callbackToken,
+            @RequestParam(value = "token", required = false) String token,
             HttpServletRequest request) {
-
-        String gatewayId = gateway.toUpperCase(Locale.ROOT);
-        log.info("Received incoming webhook for gateway: {}", gatewayId);
-
-        // Never let a caller forge the trusted pseudo-headers
-        Map<String, String> trustedHeaders = new HashMap<>();
-        headers.forEach((k, v) -> {
-            if (!k.toLowerCase(Locale.ROOT).startsWith(WebhookHeaders.INTERNAL_PREFIX)) {
-                trustedHeaders.put(k, v);
-            }
-        });
-        if (callbackToken != null) {
-            trustedHeaders.put(WebhookHeaders.CALLBACK_TOKEN, callbackToken);
-        }
-        trustedHeaders.put(WebhookHeaders.CLIENT_IP, clientIpResolver.resolve(request));
-
         try {
-            WebhookProcessResult result = webhookService.processWebhook(gatewayId, rawPayload, trustedHeaders, idempotencyKey);
-            return ResponseEntity.ok(result);
+            mpesaPaymentService.handleCallback(rawPayload, token, clientIpResolver.resolve(request));
+            return ResponseEntity.ok(Map.of("ResultCode", 0, "ResultDesc", "Accepted"));
         } catch (WebhookVerificationException e) {
-            return ResponseEntity.badRequest().body(Map.of("success", false, "message", "Webhook verification failed"));
+            log.warn("[SECURITY] Rejected M-Pesa callback: {}", e.getMessage());
+            return ResponseEntity.badRequest().body(Map.of("ResultCode", 1, "ResultDesc", "Rejected"));
         } catch (RuntimeException e) {
-            return ResponseEntity.internalServerError().body(Map.of("success", false, "message", "Webhook processing failed"));
+            log.error("M-Pesa callback processing failed", e);
+            return ResponseEntity.internalServerError().body(Map.of("ResultCode", 1, "ResultDesc", "Processing failed"));
         }
     }
 
-    /**
-     * Admin view for webhook event logs and idempotency tracking.
-     */
+    /** Admin view of received callbacks. */
     @GetMapping("/events")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
     public ResponseEntity<Page<WebhookEvent>> getWebhookEvents(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
-        Pageable pageable = PageRequest.of(Math.max(0, page), Math.min(100, Math.max(1, size)));
-        return ResponseEntity.ok(webhookService.getWebhookEventsPaged(pageable));
+        return ResponseEntity.ok(webhookEventRepository.findAllByOrderByCreatedAtDesc(
+                PageRequest.of(Math.max(0, page), Math.min(100, Math.max(1, size)))));
     }
 }
-

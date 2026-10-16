@@ -62,10 +62,6 @@ public class MemberSubscription {
     private LocalDateTime cancelledAt;
     private String cancellationReason;
 
-    private String gatewayCustomerId;
-    private String gatewaySubscriptionId;
-    private String paymentMethodToken;
-
     @CreationTimestamp
     @Column(updatable = false)
     private LocalDateTime createdAt;

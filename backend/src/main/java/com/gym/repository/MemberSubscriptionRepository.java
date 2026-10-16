@@ -14,9 +14,9 @@ public interface MemberSubscriptionRepository extends JpaRepository<MemberSubscr
     List<MemberSubscription> findByMemberProfileIdOrderByCreatedAtDesc(UUID memberProfileId);
     Optional<MemberSubscription> findTopByMemberProfileIdOrderByEndDateDesc(UUID memberProfileId);
     List<MemberSubscription> findByStatus(SubscriptionStatus status);
-    Optional<MemberSubscription> findFirstByGatewaySubscriptionId(String gatewaySubscriptionId);
     long countByStatus(SubscriptionStatus status);
     List<MemberSubscription> findByAutoRenewTrueAndStatusAndEndDateLessThanEqual(SubscriptionStatus status, java.time.LocalDate date);
     List<MemberSubscription> findByStatusAndEndDateLessThan(SubscriptionStatus status, java.time.LocalDate date);
     List<MemberSubscription> findByStatusAndFreezeEndDateLessThanEqual(SubscriptionStatus status, java.time.LocalDate date);
+    List<MemberSubscription> findByStatusAndEndDate(SubscriptionStatus status, java.time.LocalDate date);
 }

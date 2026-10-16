@@ -16,6 +16,7 @@ import java.util.UUID;
 @Repository
 public interface PaymentRepository extends JpaRepository<Payment, UUID> {
     List<Payment> findByMemberProfileIdOrderByPaymentDateDesc(UUID memberProfileId);
+    boolean existsByPaymentMethodAndTransactionIdIgnoreCase(com.gym.entity.PaymentMethod paymentMethod, String transactionId);
     List<Payment> findAllByOrderByPaymentDateDesc();
     Page<Payment> findAllByOrderByPaymentDateDesc(Pageable pageable);
 

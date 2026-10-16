@@ -5,9 +5,6 @@ import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.BillingDTOs.*;
 import com.gym.dto.PagedResponse;
 import com.gym.entity.*;
-import com.gym.gateway.PaymentGateway;
-import com.gym.gateway.PaymentGatewayRegistry;
-import com.gym.gateway.dto.PaymentGatewayDTOs.*;
 import com.gym.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,14 +28,16 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class BillingService {
 
+    public static final String CURRENCY = "KES";
+    /** M-Pesa transaction codes are 10 upper-case letters/digits, e.g. QKJ4ABC123. */
+    private static final java.util.regex.Pattern MPESA_RECEIPT = java.util.regex.Pattern.compile("^[A-Z0-9]{10}$");
+
     private final MembershipPlanRepository planRepository;
     private final MemberSubscriptionRepository subscriptionRepository;
     private final PaymentRepository paymentRepository;
     private final MemberProfileRepository memberProfileRepository;
     private final UserRepository userRepository;
     private final InvoiceRepository invoiceRepository;
-    private final SavedPaymentMethodRepository savedPaymentMethodRepository;
-    private final PaymentGatewayRegistry gatewayRegistry;
     private final PdfInvoiceGenerator pdfInvoiceGenerator;
     private final AuditService auditService;
     private final SubscriptionLifecycleService lifecycleService;
@@ -50,47 +49,80 @@ public class BillingService {
 
     @Transactional
     public MembershipPlan createPlan(CreatePlanRequest request) {
+        BigDecimal price = request.getPrice();
+        if (price.stripTrailingZeros().scale() > 0) {
+            // M-Pesa only moves whole shillings
+            throw new IllegalArgumentException("Plan price must be a whole number of shillings (e.g. 3000).");
+        }
         MembershipPlan plan = MembershipPlan.builder()
                 .name(request.getName())
                 .description(request.getDescription())
                 .durationDays(request.getDurationDays())
-                .price(request.getPrice())
+                .price(price.setScale(2))
                 .isPopular(request.getIsPopular() != null && request.getIsPopular())
                 .isActive(true)
                 .build();
         MembershipPlan saved = planRepository.save(plan);
 
         auditService.log("MEMBERSHIP_PLAN_CREATED", "MEMBERSHIP_PLAN", saved.getId().toString(),
-                String.format("Created membership plan '%s' ($%s for %d days)", saved.getName(), saved.getPrice(), saved.getDurationDays()));
+                String.format("Created membership plan '%s' (KES %s for %d days)", saved.getName(), saved.getPrice(), saved.getDurationDays()));
 
         return saved;
     }
 
+    /**
+     * Front-desk payment: CASH, or MPESA when the member already paid the Paybill/Till
+     * directly and staff enter the M-Pesa receipt code from the confirmation SMS.
+     */
     @Transactional
     public PaymentResponse recordPayment(RecordPaymentRequest request, String staffEmail) {
+        PaymentMethod method = request.getPaymentMethod();
+        if (method == null || !method.isAcceptedForNewPayments()) {
+            throw new IllegalArgumentException("Only Cash or M-Pesa payments are accepted.");
+        }
+
+        String receipt = null;
+        if (method == PaymentMethod.MPESA) {
+            receipt = request.getMpesaReceipt() != null ? request.getMpesaReceipt().trim().toUpperCase() : "";
+            if (!MPESA_RECEIPT.matcher(receipt).matches()) {
+                throw new IllegalArgumentException("Enter the 10-character M-Pesa code from the confirmation SMS (e.g. QKJ4ABC123).");
+            }
+            if (paymentRepository.existsByPaymentMethodAndTransactionIdIgnoreCase(PaymentMethod.MPESA, receipt)) {
+                throw new BusinessRuleException("DUPLICATE_MPESA_RECEIPT",
+                        "M-Pesa code " + receipt + " has already been used for a payment.");
+            }
+        }
+
         MemberProfile profile = memberProfileRepository.findById(request.getMemberProfileId())
                 .orElseThrow(() -> new ResourceNotFoundException("Member not found"));
-
         MembershipPlan plan = planRepository.findById(request.getPlanId())
                 .orElseThrow(() -> new ResourceNotFoundException("Membership plan not found"));
+        User staff = staffEmail != null ? userRepository.findByEmail(staffEmail).orElse(null) : null;
 
-        User staff = null;
-        if (staffEmail != null) {
-            staff = userRepository.findByEmail(staffEmail).orElse(null);
-        }
+        BigDecimal amount = request.getAmount() != null ? request.getAmount() : plan.getPrice();
+        Payment payment = activateMembership(profile, plan, amount, method, receipt, staff,
+                request.getStartDate(), request.getNotes());
+        return mapToPaymentResponse(payment);
+    }
 
-        // Determine subscription start and end date
+    /**
+     * Creates (or chains) a subscription for the plan, plus its payment and invoice.
+     * Shared by counter payments and confirmed M-Pesa STK payments.
+     */
+    @Transactional
+    public Payment activateMembership(MemberProfile profile, MembershipPlan plan, BigDecimal amount,
+                                      PaymentMethod method, String transactionId, User recordedBy,
+                                      LocalDate requestedStart, String notes) {
         Optional<MemberSubscription> currentSub = subscriptionRepository.findTopByMemberProfileIdOrderByEndDateDesc(profile.getId());
-        LocalDate startDate = request.getStartDate() != null ? request.getStartDate() : LocalDate.now();
-
-        if (currentSub.isPresent() && currentSub.get().getEndDate().isAfter(LocalDate.now())) {
-            // Member is renewing early, chain the new subscription to start the day after current ends
+        LocalDate startDate = requestedStart != null ? requestedStart : LocalDate.now();
+        if (currentSub.isPresent() && currentSub.get().getEndDate().isAfter(LocalDate.now())
+                && currentSub.get().getStatus() != SubscriptionStatus.CANCELLED) {
+            // Renewing early: the new period starts the day after the current one ends
             startDate = currentSub.get().getEndDate().plusDays(1);
         }
-
         LocalDate endDate = startDate.plusDays(plan.getDurationDays());
 
-        MemberSubscription subscription = MemberSubscription.builder()
+        MemberSubscription subscription = subscriptionRepository.save(MemberSubscription.builder()
                 .memberProfile(profile)
                 .plan(plan)
                 .startDate(startDate)
@@ -99,208 +131,52 @@ public class BillingService {
                 .currentPeriodEnd(endDate)
                 .status(SubscriptionStatus.ACTIVE)
                 .autoRenew(true)
-                .build();
-
-        MemberSubscription savedSub = subscriptionRepository.save(subscription);
-
-        String invoiceNumber = invoiceNumberGenerator.next();
-
-        Payment payment = Payment.builder()
-                .memberProfile(profile)
-                .subscription(savedSub)
-                .amount(request.getAmount())
-                .paymentMethod(request.getPaymentMethod())
-                .invoiceNumber(invoiceNumber)
-                .gateway(request.getGateway() != null ? request.getGateway() : "MANUAL")
-                .status("COMPLETED")
-                .currency("USD")
-                .recordedByUser(staff)
-                .notes(request.getNotes())
-                .build();
-
-        Payment savedPayment = paymentRepository.save(payment);
-
-        // Create formal itemized Invoice
-        Invoice invoice = Invoice.builder()
-                .invoiceNumber(invoiceNumber)
-                .memberProfile(profile)
-                .subscription(savedSub)
-                .payment(savedPayment)
-                .subtotal(request.getAmount())
-                .totalAmount(request.getAmount())
-                .status(InvoiceStatus.PAID)
-                .paidAt(LocalDateTime.now())
-                .notes(request.getNotes())
-                .build();
-
-        InvoiceLineItem lineItem = InvoiceLineItem.builder()
-                .invoice(invoice)
-                .description(plan.getName() + " Membership (" + plan.getDurationDays() + " days)")
-                .quantity(1)
-                .unitPrice(request.getAmount())
-                .amount(request.getAmount())
-                .isProratedCredit(false)
-                .build();
-
-        invoice.getLineItems().add(lineItem);
-        invoiceRepository.save(invoice);
-
-        auditService.log("PAYMENT_RECORDED", "PAYMENT", savedPayment.getId().toString(),
-                String.format("Recorded payment invoice %s of $%s for member %s (%s) on plan %s",
-                        savedPayment.getInvoiceNumber(), savedPayment.getAmount(), profile.getUser().getFullName(),
-                        profile.getMemberCode(), plan.getName()),
-                staff != null ? staff.getEmail() : "SYSTEM", staff != null ? staff.getRole().name() : "SYSTEM");
-
-        return mapToPaymentResponse(savedPayment);
-    }
-
-    @Transactional
-    public HostedCheckoutResponse createHostedCheckout(HostedCheckoutRequest request, String userEmail) {
-        User user = userRepository.findByEmail(userEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found: " + userEmail));
-
-        MemberProfile profile = memberProfileRepository.findByUserId(user.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Member profile not found for user: " + userEmail));
-
-        MembershipPlan plan = planRepository.findById(request.getPlanId())
-                .orElseThrow(() -> new ResourceNotFoundException("Plan not found"));
-
-        String gatewayId = request.getGateway() != null ? request.getGateway() : "STRIPE";
-        PaymentGateway gateway = gatewayRegistry.getGateway(gatewayId);
-
-        CheckoutSessionRequest sessionRequest = CheckoutSessionRequest.builder()
-                .memberProfileId(profile.getId())
-                .planId(plan.getId())
-                .planName(plan.getName())
-                .amount(plan.getPrice())
-                .currency(request.getCurrency() != null ? request.getCurrency() : "USD")
-                .customerEmail(user.getEmail())
-                .customerName(user.getFullName())
-                .customerPhone(request.getPhone() != null ? request.getPhone() : user.getPhone())
-                .successUrl("/member?checkout=success")
-                .cancelUrl("/member?checkout=cancel")
-                .idempotencyKey("chk_" + profile.getId() + "_" + plan.getId() + "_" + System.currentTimeMillis())
-                .build();
-
-        HostedCheckoutResponse response = gateway.createHostedCheckoutSession(sessionRequest);
-
-        auditService.log("HOSTED_CHECKOUT_INITIATED", "CHECKOUT", response.getSessionId(),
-                String.format("Initiated %s hosted checkout session for %s on plan %s ($%s)",
-                        gatewayId, user.getEmail(), plan.getName(), plan.getPrice()),
-                userEmail, user.getRole().name());
-
-        return response;
-    }
-
-    @Transactional
-    public PaymentResponse chargeTokenizedCard(TokenizeCardRequest request, String userEmail) {
-        User user = userRepository.findByEmail(userEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found: " + userEmail));
-
-        MemberProfile profile = memberProfileRepository.findByUserId(user.getId())
-                .orElseThrow(() -> new IllegalArgumentException("Member profile not found for user: " + userEmail));
-
-        MembershipPlan plan = planRepository.findById(request.getPlanId())
-                .orElseThrow(() -> new ResourceNotFoundException("Plan not found"));
-
-        String gatewayId = request.getGateway() != null ? request.getGateway() : "STRIPE";
-        // Self-service: members can never "pay" through the staff-only counter gateway
-        PaymentGateway gateway = gatewayRegistry.getSelfServiceGateway(gatewayId);
-        gatewayId = gateway.getGatewayId();
-
-        // 1. Save tokenized payment method (Zero raw card numbers stored)
-        SavedPaymentMethod savedPm = SavedPaymentMethod.builder()
-                .memberProfile(profile)
-                .gateway(gatewayId)
-                .paymentMethodToken(request.getPaymentMethodToken())
-                .cardBrand(request.getCardBrand() != null ? request.getCardBrand() : "VISA")
-                .cardLast4(request.getCardLast4() != null ? request.getCardLast4() : "4242")
-                .expMonth(request.getExpMonth())
-                .expYear(request.getExpYear())
-                .isDefault(true)
-                .build();
-        savedPaymentMethodRepository.save(savedPm);
-
-        // 2. Charge token via Gateway
-        PaymentResult result = gateway.chargeToken(ChargeTokenRequest.builder()
-                .paymentMethodToken(request.getPaymentMethodToken())
-                .amount(plan.getPrice())
-                .currency("USD")
-                .customerEmail(user.getEmail())
-                .description("Gym Membership: " + plan.getName())
-                .idempotencyKey("tok_ch_" + profile.getId() + "_" + System.currentTimeMillis())
                 .build());
 
-        if (!result.isSuccess()) {
-            throw new BusinessRuleException("PAYMENT_DECLINED", "Card charge failed: " + result.getErrorMessage());
-        }
-
-        // 3. Create active subscription
-        Optional<MemberSubscription> currentSub = subscriptionRepository.findTopByMemberProfileIdOrderByEndDateDesc(profile.getId());
-        LocalDate startDate = LocalDate.now();
-        if (currentSub.isPresent() && currentSub.get().getEndDate().isAfter(LocalDate.now())) {
-            startDate = currentSub.get().getEndDate().plusDays(1);
-        }
-        LocalDate endDate = startDate.plusDays(plan.getDurationDays());
-
-        MemberSubscription sub = MemberSubscription.builder()
-                .memberProfile(profile)
-                .plan(plan)
-                .startDate(startDate)
-                .endDate(endDate)
-                .currentPeriodStart(startDate)
-                .currentPeriodEnd(endDate)
-                .status(SubscriptionStatus.ACTIVE)
-                .autoRenew(true)
-                .paymentMethodToken(request.getPaymentMethodToken())
-                .build();
-        MemberSubscription savedSub = subscriptionRepository.save(sub);
-
-        // 4. Record Payment & Invoice
         String invoiceNumber = invoiceNumberGenerator.next();
-        Payment payment = Payment.builder()
+        Payment payment = paymentRepository.save(Payment.builder()
                 .memberProfile(profile)
-                .subscription(savedSub)
-                .amount(plan.getPrice())
-                .paymentMethod(PaymentMethod.CARD)
+                .subscription(subscription)
+                .amount(amount)
+                .paymentMethod(method)
                 .invoiceNumber(invoiceNumber)
-                .gateway(gatewayId)
-                .transactionId(result.getTransactionId())
+                .gateway(method == PaymentMethod.MPESA ? "MPESA" : "CASH")
+                .transactionId(transactionId)
                 .status("COMPLETED")
-                .currency("USD")
-                .notes("Tokenized card checkout: " + result.getPaymentMethodDetails())
-                .build();
-        Payment savedPayment = paymentRepository.save(payment);
+                .currency(CURRENCY)
+                .recordedByUser(recordedBy)
+                .notes(notes)
+                .build());
 
         Invoice invoice = Invoice.builder()
                 .invoiceNumber(invoiceNumber)
                 .memberProfile(profile)
-                .subscription(savedSub)
-                .payment(savedPayment)
-                .subtotal(plan.getPrice())
-                .totalAmount(plan.getPrice())
+                .subscription(subscription)
+                .payment(payment)
+                .subtotal(amount)
+                .totalAmount(amount)
+                .currency(CURRENCY)
                 .status(InvoiceStatus.PAID)
                 .paidAt(LocalDateTime.now())
-                .notes("Paid via tokenized card: " + result.getPaymentMethodDetails())
+                .notes(notes)
                 .build();
-
-        InvoiceLineItem lineItem = InvoiceLineItem.builder()
+        invoice.getLineItems().add(InvoiceLineItem.builder()
                 .invoice(invoice)
                 .description(plan.getName() + " Membership (" + plan.getDurationDays() + " days)")
                 .quantity(1)
-                .unitPrice(plan.getPrice())
-                .amount(plan.getPrice())
+                .unitPrice(amount)
+                .amount(amount)
                 .isProratedCredit(false)
-                .build();
-        invoice.getLineItems().add(lineItem);
+                .build());
         invoiceRepository.save(invoice);
 
-        auditService.log("TOKENIZED_PAYMENT_SUCCESS", "PAYMENT", savedPayment.getId().toString(),
-                String.format("Successfully charged token for %s on plan %s ($%s)",
-                        user.getEmail(), plan.getName(), plan.getPrice()),
-                userEmail, user.getRole().name());
+        auditService.log("PAYMENT_RECORDED", "PAYMENT", payment.getId().toString(),
+                String.format("%s payment %s of KES %s for %s (%s) on plan %s%s",
+                        method, invoiceNumber, amount, profile.getUser().getFullName(), profile.getMemberCode(),
+                        plan.getName(), transactionId != null ? " [ref " + transactionId + "]" : ""),
+                recordedBy != null ? recordedBy.getEmail() : "SYSTEM", recordedBy != null ? recordedBy.getRole().name() : "SYSTEM");
 
-        return mapToPaymentResponse(savedPayment);
+        return payment;
     }
 
     @Transactional(readOnly = true)

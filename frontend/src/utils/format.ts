@@ -1,10 +1,11 @@
 /** Display currency for prices (ISO 4217). Configure per deployment with VITE_CURRENCY, e.g. KES. */
-const CURRENCY = (import.meta.env.VITE_CURRENCY as string | undefined) || 'USD';
+const CURRENCY = (import.meta.env.VITE_CURRENCY as string | undefined) || 'KES';
 
 const currencyFormatter = new Intl.NumberFormat(undefined, {
   style: 'currency',
   currency: CURRENCY,
-  minimumFractionDigits: 2,
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
 });
 
 export const formatCurrency = (amount: number | string | null | undefined): string => {

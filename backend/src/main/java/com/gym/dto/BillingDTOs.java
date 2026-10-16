@@ -1,15 +1,14 @@
 package com.gym.dto;
 
-import com.gym.entity.DunningAttempt;
-import com.gym.entity.DunningStatus;
-import com.gym.entity.MemberSubscription;
-import com.gym.entity.User;
+import com.gym.entity.MpesaPaymentPurpose;
+import com.gym.entity.MpesaPaymentStatus;
 import com.gym.entity.InvoiceStatus;
 import com.gym.entity.PaymentMethod;
 import com.gym.entity.SubscriptionStatus;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -53,16 +52,22 @@ public class BillingDTOs {
         @NotNull(message = "Plan ID is required")
         private UUID planId;
 
-        @NotNull(message = "Amount is required")
+        /** Defaults to the plan price. */
         @Positive(message = "Amount must be positive")
         private BigDecimal amount;
 
+        /** CASH, or MPESA for a Paybill/Till payment the member already made. */
         @NotNull(message = "Payment method is required")
         private PaymentMethod paymentMethod;
 
+        /** Required for MPESA: receipt code from the confirmation SMS, e.g. QKJ4ABC123. */
+        @Size(max = 20, message = "M-Pesa code is too long")
+        private String mpesaReceipt;
+
         private LocalDate startDate;
+
+        @Size(max = 500, message = "Notes must be 500 characters or fewer")
         private String notes;
-        private String gateway;
     }
 
     @Getter
@@ -113,8 +118,6 @@ public class BillingDTOs {
     public static class UpgradePlanRequest {
         @NotNull(message = "New plan ID is required")
         private UUID newPlanId;
-        private String paymentMethodToken;
-        private String gateway;
     }
 
     @Getter
@@ -166,17 +169,29 @@ public class BillingDTOs {
         private Integer daysRemaining;
     }
 
+    /** Send an M-Pesa STK push prompt to the member's phone. */
     @Getter
     @Setter
     @NoArgsConstructor
     @AllArgsConstructor
     @Builder
-    public static class HostedCheckoutRequest {
-        @NotNull(message = "Plan ID is required")
+    public static class InitiateMpesaPaymentRequest {
+        @NotNull(message = "Payment purpose is required")
+        private MpesaPaymentPurpose purpose;
+
+        /** Staff only; members always pay for themselves. */
+        private UUID memberProfileId;
+
+        /** MEMBERSHIP: plan to buy. UPGRADE: target plan. */
+        @NotNull(message = "Plan is required")
         private UUID planId;
-        private String gateway; // "STRIPE", "MPESA", "MANUAL"
+
+        /** UPGRADE only. */
+        private UUID subscriptionId;
+
+        @NotBlank(message = "M-Pesa phone number is required")
+        @Size(max = 20, message = "Phone number is too long")
         private String phone;
-        private String currency;
     }
 
     @Getter
@@ -184,16 +199,37 @@ public class BillingDTOs {
     @NoArgsConstructor
     @AllArgsConstructor
     @Builder
-    public static class TokenizeCardRequest {
-        @NotNull(message = "Plan ID is required")
-        private UUID planId;
-        @NotBlank(message = "Payment method token is required")
-        private String paymentMethodToken;
-        private String cardBrand;
-        private String cardLast4;
-        private Integer expMonth;
-        private Integer expYear;
-        private String gateway;
+    public static class MpesaPaymentStatusResponse {
+        private UUID id;
+        private MpesaPaymentStatus status;
+        private MpesaPaymentPurpose purpose;
+        private UUID memberProfileId;
+        private String memberName;
+        private String memberCode;
+        private String planName;
+        private BigDecimal amount;
+        /** Masked, e.g. 2547****5678. */
+        private String phone;
+        private String mpesaReceipt;
+        /** Human-readable outcome suitable for the screen. */
+        private String message;
+        private Integer resultCode;
+        private String invoiceNumber;
+        private LocalDateTime createdAt;
+        private LocalDateTime completedAt;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class PaymentOptionsResponse {
+        private boolean cash;
+        private boolean mpesa;
+        /** sandbox | production (null when M-Pesa is not configured). */
+        private String mpesaEnvironment;
+        private String currency;
     }
 
     @Getter
@@ -232,42 +268,5 @@ public class BillingDTOs {
         private BigDecimal unitPrice;
         private BigDecimal amount;
         private Boolean isProratedCredit;
-    }
-
-    @Getter
-    @Setter
-    @NoArgsConstructor
-    @AllArgsConstructor
-    @Builder
-    public static class DunningAttemptResponse {
-        private UUID id;
-        private UUID subscriptionId;
-        private String memberName;
-        private String memberEmail;
-        private String planName;
-        private Integer attemptNumber;
-        private Integer maxAttempts;
-        private LocalDateTime attemptDate;
-        private LocalDate nextRetryDate;
-        private DunningStatus status;
-        private String failureReason;
-
-        public static DunningAttemptResponse from(DunningAttempt attempt) {
-            MemberSubscription sub = attempt.getSubscription();
-            User user = sub != null && sub.getMemberProfile() != null ? sub.getMemberProfile().getUser() : null;
-            return DunningAttemptResponse.builder()
-                    .id(attempt.getId())
-                    .subscriptionId(sub != null ? sub.getId() : null)
-                    .memberName(user != null ? user.getFullName() : "Unknown member")
-                    .memberEmail(user != null ? user.getEmail() : null)
-                    .planName(sub != null && sub.getPlan() != null ? sub.getPlan().getName() : null)
-                    .attemptNumber(attempt.getAttemptNumber())
-                    .maxAttempts(attempt.getMaxAttempts())
-                    .attemptDate(attempt.getAttemptDate())
-                    .nextRetryDate(attempt.getNextRetryDate())
-                    .status(attempt.getStatus())
-                    .failureReason(attempt.getFailureReason())
-                    .build();
-        }
     }
 }

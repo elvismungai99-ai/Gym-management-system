@@ -45,7 +45,7 @@ public class DataInitializer implements CommandLineRunner {
                 .name("Monthly Standard")
                 .description("Full gym access, locker room, and mobile app workout tracking")
                 .durationDays(30)
-                .price(new BigDecimal("49.99"))
+                .price(new BigDecimal("3000.00"))
                 .isPopular(false)
                 .isActive(true)
                 .build();
@@ -55,7 +55,7 @@ public class DataInitializer implements CommandLineRunner {
                 .name("Quarterly Pro")
                 .description("Includes personal trainer consult and guest passes (Best Value)")
                 .durationDays(90)
-                .price(new BigDecimal("129.99"))
+                .price(new BigDecimal("8000.00"))
                 .isPopular(true)
                 .isActive(true)
                 .build();
@@ -65,7 +65,7 @@ public class DataInitializer implements CommandLineRunner {
                 .name("Annual VIP Pass")
                 .description("365 days unlimited access + free towel service and 4 trainer sessions")
                 .durationDays(365)
-                .price(new BigDecimal("449.99"))
+                .price(new BigDecimal("28000.00"))
                 .isPopular(false)
                 .isActive(true)
                 .build();

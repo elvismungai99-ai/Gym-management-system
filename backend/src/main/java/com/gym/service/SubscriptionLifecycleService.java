@@ -4,10 +4,6 @@ import com.gym.exception.BusinessRuleException;
 import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.BillingDTOs.*;
 import com.gym.entity.*;
-import com.gym.gateway.PaymentGateway;
-import com.gym.gateway.PaymentGatewayRegistry;
-import com.gym.gateway.dto.PaymentGatewayDTOs.ChargeTokenRequest;
-import com.gym.gateway.dto.PaymentGatewayDTOs.PaymentResult;
 import com.gym.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -32,10 +28,12 @@ public class SubscriptionLifecycleService {
     private final MembershipPlanRepository planRepository;
     private final PaymentRepository paymentRepository;
     private final InvoiceRepository invoiceRepository;
-    private final PaymentGatewayRegistry gatewayRegistry;
-    private final DunningService dunningService;
     private final AuditService auditService;
     private final InvoiceNumberGenerator invoiceNumberGenerator;
+    private final EmailService emailService;
+
+    /** Renewal reminder is emailed this many days before a membership ends (and on the day). */
+    static final int REMINDER_DAYS_BEFORE = 3;
 
     /**
      * Previews proration calculation for upgrading or changing a subscription.
@@ -62,7 +60,8 @@ public class SubscriptionLifecycleService {
         BigDecimal dailyRate = currentPlan.getPrice().divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP);
         BigDecimal unusedCredit = dailyRate.multiply(BigDecimal.valueOf(remainingDays)).setScale(2, RoundingMode.HALF_UP);
 
-        BigDecimal netCharge = newPlan.getPrice().subtract(unusedCredit);
+        // M-Pesa and cash both settle in whole shillings: round the charge up
+        BigDecimal netCharge = newPlan.getPrice().subtract(unusedCredit).setScale(0, RoundingMode.CEILING);
         if (netCharge.compareTo(BigDecimal.ZERO) < 0) {
             netCharge = BigDecimal.ZERO;
         }
@@ -81,106 +80,97 @@ public class SubscriptionLifecycleService {
     }
 
     /**
-     * Executes plan upgrade/change with proration credit and invoice generation.
+     * Staff-recorded plan change paid in cash at the desk (or a free downgrade). M-Pesa
+     * upgrades go through MpesaPaymentService and call {@link #applyUpgrade} once confirmed.
      */
     @Transactional
-    public SubscriptionResponse upgradePlan(UUID subscriptionId, UpgradePlanRequest request, String actorEmail) {
+    public SubscriptionResponse upgradeWithCash(UUID subscriptionId, UpgradePlanRequest request, String actorEmail) {
         MemberSubscription sub = subscriptionRepository.findById(subscriptionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Subscription not found"));
-
         MembershipPlan newPlan = planRepository.findById(request.getNewPlanId())
                 .orElseThrow(() -> new ResourceNotFoundException("Target plan not found"));
+        BigDecimal charge = previewProration(subscriptionId, request.getNewPlanId()).getNetChargeToday();
+        applyUpgrade(sub, newPlan, charge, PaymentMethod.CASH, null, actorEmail);
+        return mapToSubscriptionResponse(sub);
+    }
 
-        ProrationPreviewResponse proration = previewProration(subscriptionId, request.getNewPlanId());
-        BigDecimal amountToCharge = proration.getNetChargeToday();
-
+    /**
+     * Moves the subscription to {@code newPlan} after {@code amountPaid} has been collected,
+     * recording a payment and an itemised invoice (plan price minus unused-days credit).
+     * Returns the payment, or null when nothing was charged.
+     */
+    @Transactional
+    public Payment applyUpgrade(MemberSubscription sub, MembershipPlan newPlan, BigDecimal amountPaid,
+                                           PaymentMethod method, String transactionId, String actorEmail) {
+        if (sub.getStatus() == SubscriptionStatus.CANCELLED || sub.getStatus() == SubscriptionStatus.EXPIRED) {
+            throw new IllegalStateException("Only active or frozen subscriptions can change plan.");
+        }
+        String previousPlanName = sub.getPlan().getName();
+        BigDecimal paid = amountPaid != null ? amountPaid : BigDecimal.ZERO;
         Payment payment = null;
-        if (amountToCharge.compareTo(BigDecimal.ZERO) > 0) {
-            String gatewayId = request.getGateway() != null ? request.getGateway() : "STRIPE";
-            PaymentGateway gateway = gatewayRegistry.getGateway(gatewayId);
 
-            String token = request.getPaymentMethodToken() != null ? request.getPaymentMethodToken() : sub.getPaymentMethodToken();
-            if (token == null) token = "pm_default_token";
-
-            PaymentResult result = gateway.chargeToken(ChargeTokenRequest.builder()
-                    .paymentMethodToken(token)
-                    .amount(amountToCharge)
-                    .currency("USD")
-                    .customerEmail(sub.getMemberProfile().getUser().getEmail())
-                    .description("Upgrade from " + proration.getCurrentPlanName() + " to " + newPlan.getName())
-                    .idempotencyKey("upg_" + sub.getId() + "_" + System.currentTimeMillis())
-                    .build());
-
-            if (!result.isSuccess()) {
-                throw new BusinessRuleException("PAYMENT_DECLINED", "Prorated payment failed: " + result.getErrorMessage());
-            }
-
+        if (paid.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal credit = newPlan.getPrice().subtract(paid).max(BigDecimal.ZERO);
             String invoiceNumber = invoiceNumberGenerator.next();
-            payment = Payment.builder()
+            payment = paymentRepository.save(Payment.builder()
                     .memberProfile(sub.getMemberProfile())
                     .subscription(sub)
-                    .amount(amountToCharge)
-                    .paymentMethod(PaymentMethod.CARD)
+                    .amount(paid)
+                    .paymentMethod(method)
                     .invoiceNumber(invoiceNumber)
-                    .gateway(gatewayId)
-                    .transactionId(result.getTransactionId())
+                    .gateway(method == PaymentMethod.MPESA ? "MPESA" : "CASH")
+                    .transactionId(transactionId)
                     .status("COMPLETED")
-                    .notes("Plan upgrade with $" + proration.getUnusedCredit() + " proration credit")
-                    .build();
-            paymentRepository.save(payment);
+                    .currency(BillingService.CURRENCY)
+                    .notes("Plan change from " + previousPlanName + " to " + newPlan.getName())
+                    .build());
 
-            // Create itemized invoice
             Invoice invoice = Invoice.builder()
                     .invoiceNumber(invoiceNumber)
                     .memberProfile(sub.getMemberProfile())
                     .subscription(sub)
                     .payment(payment)
                     .subtotal(newPlan.getPrice())
-                    .discountAmount(proration.getUnusedCredit())
-                    .totalAmount(amountToCharge)
+                    .discountAmount(credit)
+                    .totalAmount(paid)
+                    .currency(BillingService.CURRENCY)
                     .status(InvoiceStatus.PAID)
                     .paidAt(LocalDateTime.now())
-                    .notes("Upgrade from " + proration.getCurrentPlanName() + " to " + newPlan.getName())
+                    .notes("Upgrade from " + previousPlanName + " to " + newPlan.getName())
                     .build();
-
-            InvoiceLineItem chargeItem = InvoiceLineItem.builder()
+            invoice.getLineItems().add(InvoiceLineItem.builder()
                     .invoice(invoice)
                     .description(newPlan.getName() + " Membership (" + newPlan.getDurationDays() + " days)")
                     .quantity(1)
                     .unitPrice(newPlan.getPrice())
                     .amount(newPlan.getPrice())
                     .isProratedCredit(false)
-                    .build();
-
-            InvoiceLineItem creditItem = InvoiceLineItem.builder()
-                    .invoice(invoice)
-                    .description("Proration credit (" + proration.getRemainingDays() + " unused days of " + proration.getCurrentPlanName() + ")")
-                    .quantity(1)
-                    .unitPrice(proration.getUnusedCredit().negate())
-                    .amount(proration.getUnusedCredit().negate())
-                    .isProratedCredit(true)
-                    .build();
-
-            invoice.getLineItems().add(chargeItem);
-            invoice.getLineItems().add(creditItem);
+                    .build());
+            if (credit.compareTo(BigDecimal.ZERO) > 0) {
+                invoice.getLineItems().add(InvoiceLineItem.builder()
+                        .invoice(invoice)
+                        .description("Credit for unused days of " + previousPlanName)
+                        .quantity(1)
+                        .unitPrice(credit.negate())
+                        .amount(credit.negate())
+                        .isProratedCredit(true)
+                        .build());
+            }
             invoiceRepository.save(invoice);
         }
 
-        // Apply new plan and reset period dates
         sub.setPlan(newPlan);
         sub.setCurrentPeriodStart(LocalDate.now());
         sub.setCurrentPeriodEnd(LocalDate.now().plusDays(newPlan.getDurationDays()));
         sub.setEndDate(sub.getCurrentPeriodEnd());
         sub.setStatus(SubscriptionStatus.ACTIVE);
-
         MemberSubscription saved = subscriptionRepository.save(sub);
 
         auditService.log("SUBSCRIPTION_PLAN_UPGRADE", "SUBSCRIPTION", saved.getId().toString(),
-                String.format("Upgraded subscription from %s to %s with $%s credit applied. Total charged: $%s",
-                        proration.getCurrentPlanName(), newPlan.getName(), proration.getUnusedCredit(), amountToCharge),
-                actorEmail, "MEMBER/STAFF");
-
-        return mapToSubscriptionResponse(saved);
+                String.format("Changed plan from %s to %s. Charged KES %s via %s%s",
+                        previousPlanName, newPlan.getName(), paid, method, transactionId != null ? " [ref " + transactionId + "]" : ""),
+                actorEmail != null ? actorEmail : "SYSTEM", "MEMBER/STAFF");
+        return payment;
     }
 
     /**
@@ -276,99 +266,49 @@ public class SubscriptionLifecycleService {
     }
 
     /**
-     * Daily auto-renewal job for active subscriptions reaching renewal date.
+     * Daily membership housekeeping (06:00 EAT). M-Pesa cannot be charged without the
+     * member entering their PIN, so there is no automatic charging: instead memberships
+     * that ended are expired, finished freezes are lifted, and members are reminded to renew.
      */
-    @Scheduled(cron = "0 0 2 * * ?") // 2:00 AM daily
+    @Scheduled(cron = "${gym.lifecycle.daily-cron:0 0 6 * * ?}", zone = "Africa/Nairobi")
     @Transactional
-    public void processScheduledRenewals() {
+    public void processDailyLifecycle() {
         LocalDate today = LocalDate.now();
-        List<MemberSubscription> dueRenewals = subscriptionRepository
-                .findByAutoRenewTrueAndStatusAndEndDateLessThanEqual(SubscriptionStatus.ACTIVE, today);
 
-        log.info("Processing {} scheduled subscription renewals for {}", dueRenewals.size(), today);
+        // 1. Scheduled freezes that have reached their resume date
+        for (MemberSubscription frozen : subscriptionRepository.findByStatusAndFreezeEndDateLessThanEqual(SubscriptionStatus.FROZEN, today)) {
+            unfreezeSubscription(frozen.getId(), "SYSTEM");
+        }
 
-        for (MemberSubscription sub : dueRenewals) {
-            if (Boolean.TRUE.equals(sub.getCancelAtPeriodEnd())) {
-                sub.setStatus(SubscriptionStatus.CANCELLED);
-                subscriptionRepository.save(sub);
-                log.info("Subscription {} cancelled at period end.", sub.getId());
-                continue;
-            }
+        // 2. Memberships whose last day has passed
+        int expired = 0;
+        for (MemberSubscription sub : subscriptionRepository.findByStatusAndEndDateLessThan(SubscriptionStatus.ACTIVE, today)) {
+            sub.setStatus(Boolean.TRUE.equals(sub.getCancelAtPeriodEnd()) ? SubscriptionStatus.CANCELLED : SubscriptionStatus.EXPIRED);
+            subscriptionRepository.save(sub);
+            expired++;
+        }
 
-            // Attempt automated charge via saved token
-            try {
-                PaymentGateway gateway = gatewayRegistry.getGateway("STRIPE");
-                String token = sub.getPaymentMethodToken() != null ? sub.getPaymentMethodToken() : "pm_card_default";
-
-                PaymentResult result = gateway.chargeToken(ChargeTokenRequest.builder()
-                        .paymentMethodToken(token)
-                        .amount(sub.getPlan().getPrice())
-                        .currency("USD")
-                        .customerEmail(sub.getMemberProfile().getUser().getEmail())
-                        .description("Automated renewal for " + sub.getPlan().getName())
-                        .idempotencyKey("ren_" + sub.getId() + "_" + today)
-                        .build());
-
-                if (result.isSuccess()) {
-                    LocalDate newStart = sub.getEndDate().plusDays(1);
-                    LocalDate newEnd = newStart.plusDays(sub.getPlan().getDurationDays());
-
-                    sub.setCurrentPeriodStart(newStart);
-                    sub.setCurrentPeriodEnd(newEnd);
-                    sub.setEndDate(newEnd);
-                    sub.setStatus(SubscriptionStatus.ACTIVE);
-                    subscriptionRepository.save(sub);
-
-                    String invNum = invoiceNumberGenerator.next();
-                    Payment payment = Payment.builder()
-                            .memberProfile(sub.getMemberProfile())
-                            .subscription(sub)
-                            .amount(sub.getPlan().getPrice())
-                            .paymentMethod(PaymentMethod.CARD)
-                            .invoiceNumber(invNum)
-                            .gateway("STRIPE")
-                            .transactionId(result.getTransactionId())
-                            .status("COMPLETED")
-                            .notes("Automated subscription renewal")
-                            .build();
-                    paymentRepository.save(payment);
-
-                    Invoice invoice = Invoice.builder()
-                            .invoiceNumber(invNum)
-                            .memberProfile(sub.getMemberProfile())
-                            .subscription(sub)
-                            .payment(payment)
-                            .subtotal(sub.getPlan().getPrice())
-                            .totalAmount(sub.getPlan().getPrice())
-                            .status(InvoiceStatus.PAID)
-                            .paidAt(LocalDateTime.now())
-                            .notes("Automated renewal invoice")
-                            .build();
-                    invoiceRepository.save(invoice);
-
-                    log.info("Successfully renewed subscription {} for member {}", sub.getId(), sub.getMemberProfile().getUser().getEmail());
-
-                } else {
-                    log.warn("Renewal payment failed for subscription {}: {}. Triggering dunning...", sub.getId(), result.getErrorMessage());
-                    dunningService.initiateDunning(sub, null, result.getErrorMessage());
-                }
-
-            } catch (Exception e) {
-                log.error("Error during automated renewal for subscription {}", sub.getId(), e);
-                dunningService.initiateDunning(sub, null, e.getMessage());
+        // 3. Renewal reminders: a few days before, and on the final day
+        int reminded = 0;
+        for (LocalDate endDate : List.of(today.plusDays(REMINDER_DAYS_BEFORE), today)) {
+            for (MemberSubscription sub : subscriptionRepository.findByStatusAndEndDate(SubscriptionStatus.ACTIVE, endDate)) {
+                if (Boolean.TRUE.equals(sub.getCancelAtPeriodEnd()) || !Boolean.TRUE.equals(sub.getAutoRenew())) continue;
+                if (hasChainedRenewal(sub)) continue;
+                User user = sub.getMemberProfile().getUser();
+                emailService.sendRenewalReminder(user.getEmail(), user.getFullName(), sub.getPlan().getName(),
+                        sub.getEndDate(), sub.getPlan().getPrice());
+                reminded++;
             }
         }
 
-        // Also transition expired subscriptions that were not on auto-renew
-        List<MemberSubscription> expiredSubs = subscriptionRepository
-                .findByStatusAndEndDateLessThan(SubscriptionStatus.ACTIVE, today);
-        for (MemberSubscription exp : expiredSubs) {
-            if (!Boolean.TRUE.equals(exp.getAutoRenew())) {
-                exp.setStatus(SubscriptionStatus.EXPIRED);
-                subscriptionRepository.save(exp);
-                log.info("Subscription {} expired without renewal.", exp.getId());
-            }
-        }
+        log.info("[LIFECYCLE] {}: expired {} membership(s), sent {} renewal reminder(s)", today, expired, reminded);
+    }
+
+    private boolean hasChainedRenewal(MemberSubscription sub) {
+        return subscriptionRepository.findByMemberProfileIdOrderByCreatedAtDesc(sub.getMemberProfile().getId()).stream()
+                .anyMatch(other -> !other.getId().equals(sub.getId())
+                        && other.getStatus() == SubscriptionStatus.ACTIVE
+                        && other.getStartDate().isAfter(sub.getEndDate().minusDays(1)));
     }
 
     public SubscriptionResponse mapToSubscriptionResponse(MemberSubscription s) {

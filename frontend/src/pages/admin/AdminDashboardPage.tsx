@@ -12,15 +12,17 @@ import {
   AuditLogResponse,
   SubscriptionResponse,
   InvoiceResponse,
-  DunningAttemptResponse,
+  MpesaPaymentStatusResponse,
   WebhookEventResponse,
   ProrationPreviewResponse,
   Role,
   UserStatus,
-  PaymentMethod,
 } from '../../types';
 import { StatusBadge } from '../../components/Badge';
 import { Avatar } from '../../components/ui/Avatar';
+import { MpesaPayment } from '../../components/payments/MpesaPayment';
+import { usePaymentOptions } from '../../hooks/usePaymentOptions';
+import { formatCurrency } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import {
   Users,
@@ -50,6 +52,7 @@ import {
   Clock,
   ArrowUpRight,
   Eye,
+  Smartphone,
 } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
@@ -93,7 +96,7 @@ export const AdminDashboardPage: React.FC = () => {
   const [auditActionFilter, setAuditActionFilter] = useState('');
 
   // Revenue Engine (Phase 2)
-  const [revenueSubTab, setRevenueSubTab] = useState<'invoices' | 'subscriptions' | 'dunning' | 'webhooks'>('invoices');
+  const [revenueSubTab, setRevenueSubTab] = useState<'invoices' | 'subscriptions' | 'mpesa' | 'webhooks'>('invoices');
   const [invoices, setInvoices] = useState<InvoiceResponse[]>([]);
   const [invoicePage, setInvoicePage] = useState(0);
   const [invoiceTotalPages, setInvoiceTotalPages] = useState(1);
@@ -105,7 +108,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [subTotalPages, setSubTotalPages] = useState(1);
   const [subTotalElements, setSubTotalElements] = useState(0);
 
-  const [dunningList, setDunningList] = useState<DunningAttemptResponse[]>([]);
+  const [mpesaRequests, setMpesaRequests] = useState<MpesaPaymentStatusResponse[]>([]);
+  const paymentOptions = usePaymentOptions();
   const [webhookLogs, setWebhookLogs] = useState<WebhookEventResponse[]>([]);
   const [webhookPage, setWebhookPage] = useState(0);
   const [webhookTotalPages, setWebhookTotalPages] = useState(1);
@@ -125,14 +129,16 @@ export const AdminDashboardPage: React.FC = () => {
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [subToUpgrade, setSubToUpgrade] = useState<SubscriptionResponse | null>(null);
   const [upgradeTargetPlanId, setUpgradeTargetPlanId] = useState('');
+  const [upgradeMethod, setUpgradeMethod] = useState<'CASH' | 'MPESA'>('CASH');
   const [prorationPreview, setProrationPreview] = useState<ProrationPreviewResponse | null>(null);
   const [isProrationLoading, setIsProrationLoading] = useState(false);
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [counterPaymentMemberId, setCounterPaymentMemberId] = useState('');
   const [counterPaymentPlanId, setCounterPaymentPlanId] = useState('');
-  const [counterPaymentAmount, setCounterPaymentAmount] = useState(49.99);
-  const [counterPaymentMethod, setCounterPaymentMethod] = useState<PaymentMethod>('CASH');
+  const [counterPaymentAmount, setCounterPaymentAmount] = useState(0);
+  const [counterPaymentMethod, setCounterPaymentMethod] = useState<'CASH' | 'MPESA'>('CASH');
+  const [counterMpesaCode, setCounterMpesaCode] = useState('');
   const [counterPaymentNotes, setCounterPaymentNotes] = useState('');
 
   // Feedback states
@@ -160,7 +166,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadPayments();
       if (revenueSubTab === 'invoices') loadInvoices();
       if (revenueSubTab === 'subscriptions') loadSubscriptions();
-      if (revenueSubTab === 'dunning') loadDunning();
+      if (revenueSubTab === 'mpesa') loadMpesaRequests();
       if (revenueSubTab === 'webhooks') loadWebhooks();
     }
     if (activeTab === 'staff') loadStaff();
@@ -245,14 +251,15 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const loadDunning = async () => {
+  const loadMpesaRequests = async () => {
     try {
-      const data = await billingApi.getDunningAttempts();
-      setDunningList(data);
+      const data = await billingApi.getMpesaRequests({ page: 0, size: 50 });
+      setMpesaRequests(data.content);
     } catch (err) {
-      toast.error('Failed to load dunning attempts', getErrorMessage(err));
+      toast.error('Failed to load M-Pesa payments', getErrorMessage(err));
     }
   };
+
 
   const loadWebhooks = async () => {
     try {
@@ -343,6 +350,7 @@ export const AdminDashboardPage: React.FC = () => {
     const otherPlan = plans.find((p) => p.id !== sub.planId);
     const initialTargetId = otherPlan ? otherPlan.id : plans[0]?.id || '';
     setUpgradeTargetPlanId(initialTargetId);
+    setUpgradeMethod('CASH');
     setIsUpgradeModalOpen(true);
     if (initialTargetId) {
       fetchProrationPreview(sub.id, initialTargetId);
@@ -365,11 +373,11 @@ export const AdminDashboardPage: React.FC = () => {
     e.preventDefault();
     if (!subToUpgrade || !upgradeTargetPlanId) return;
     try {
-      await billingApi.upgradePlan(subToUpgrade.id, {
+      await billingApi.upgradePlanWithCash(subToUpgrade.id, {
         newPlanId: upgradeTargetPlanId,
       });
       setIsUpgradeModalOpen(false);
-      setActionMessage(`Plan updated successfully for ${subToUpgrade.memberName} with proration applied.`);
+      setActionMessage(`Plan changed for ${subToUpgrade.memberName}. Cash payment recorded.`);
       loadSubscriptions();
       loadInvoices();
       loadDashboardStats();
@@ -378,17 +386,20 @@ export const AdminDashboardPage: React.FC = () => {
     }
   };
 
-  const handleRetryDunning = async (attemptId: string) => {
+  const handleCheckMpesa = async (id: string) => {
     try {
-      await billingApi.retryDunning(attemptId);
-      setActionMessage('Triggered payment recovery retry.');
-      loadDunning();
-      loadSubscriptions();
-      loadInvoices();
-    } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to retry dunning attempt.'));
+      const res = await billingApi.getMpesaStatus(id);
+      toast.info(`M-Pesa: ${res.status.toLowerCase()}`, res.message);
+      loadMpesaRequests();
+      if (res.status === 'SUCCESS') {
+        loadSubscriptions();
+        loadInvoices();
+      }
+    } catch (err) {
+      toast.error('Could not check M-Pesa status', getErrorMessage(err));
     }
   };
+
 
   const handleOpenRecordPayment = () => {
     if (members.length > 0) {
@@ -399,6 +410,7 @@ export const AdminDashboardPage: React.FC = () => {
       setCounterPaymentAmount(plans[0].price);
     }
     setCounterPaymentMethod('CASH');
+    setCounterMpesaCode('');
     setCounterPaymentNotes('');
     setIsPaymentModalOpen(true);
   };
@@ -411,6 +423,7 @@ export const AdminDashboardPage: React.FC = () => {
         planId: counterPaymentPlanId,
         amount: counterPaymentAmount,
         paymentMethod: counterPaymentMethod,
+        mpesaReceipt: counterPaymentMethod === 'MPESA' ? counterMpesaCode.trim().toUpperCase() : undefined,
         notes: counterPaymentNotes,
       });
       setIsPaymentModalOpen(false);
@@ -637,7 +650,7 @@ export const AdminDashboardPage: React.FC = () => {
             <DollarSign className="w-5 h-5 text-cyan-400" />
           </div>
           <p className="text-2xl font-black text-cyan-400">
-            ${stats?.monthlyRevenue ? stats.monthlyRevenue.toFixed(2) : '0.00'}
+            {formatCurrency(stats?.monthlyRevenue ?? 0)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">Cash, card & transfers</p>
         </div>
@@ -1051,7 +1064,7 @@ export const AdminDashboardPage: React.FC = () => {
                 <h4 className="text-lg font-bold text-white">{p.name}</h4>
                 <p className="text-xs text-slate-400 mt-1 min-h-[32px]">{p.description}</p>
                 <div className="mt-4 pt-4 border-t border-slate-800/80 flex items-baseline space-x-1">
-                  <span className="text-3xl font-extrabold text-white">${p.price.toFixed(2)}</span>
+                  <span className="text-3xl font-extrabold text-white">{formatCurrency(p.price)}</span>
                   <span className="text-xs text-slate-400">/ {p.durationDays} days</span>
                 </div>
               </div>
@@ -1091,15 +1104,15 @@ export const AdminDashboardPage: React.FC = () => {
               </button>
 
               <button
-                onClick={() => setRevenueSubTab('dunning')}
+                onClick={() => setRevenueSubTab('mpesa')}
                 className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-2 ${
-                  revenueSubTab === 'dunning'
-                    ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/25'
+                  revenueSubTab === 'mpesa'
+                    ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
                     : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
                 }`}
               >
-                <AlertCircle className="w-3.5 h-3.5" />
-                <span>Dunning Recovery ({dunningList.length})</span>
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>M-Pesa Payments</span>
               </button>
 
               <button
@@ -1111,7 +1124,7 @@ export const AdminDashboardPage: React.FC = () => {
                 }`}
               >
                 <Radio className="w-3.5 h-3.5" />
-                <span>Webhook Logs</span>
+                <span>M-Pesa Callbacks</span>
               </button>
             </div>
 
@@ -1183,7 +1196,7 @@ export const AdminDashboardPage: React.FC = () => {
                               )}
                             </td>
                             <td className="p-4 font-bold text-emerald-400">
-                              ${inv.totalAmount.toFixed(2)}{' '}
+                              {formatCurrency(inv.totalAmount)}{' '}
                               <span className="text-[10px] text-slate-500 font-normal">{inv.currency}</span>
                             </td>
                             <td className="p-4">
@@ -1285,7 +1298,7 @@ export const AdminDashboardPage: React.FC = () => {
                           <td className="p-4">
                             <span className="font-semibold text-white">{s.planName}</span>
                             <span className="block text-[11px] text-slate-400">
-                              ${s.planPrice.toFixed(2)} / {s.billingCycle}
+                              {formatCurrency(s.planPrice)} / {s.billingCycle}
                             </span>
                           </td>
                           <td className="p-4 text-slate-300">
@@ -1409,104 +1422,90 @@ export const AdminDashboardPage: React.FC = () => {
           )}
 
           {/* SUB-VIEW 3: DUNNING & RETRY ENGINE */}
-          {revenueSubTab === 'dunning' && (
+          {revenueSubTab === 'mpesa' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
-                  <span className="text-xs text-slate-400 block mb-1">Failed Payments In Queue</span>
-                  <div className="text-2xl font-bold text-amber-400">{dunningList.length}</div>
+              {paymentOptions && !paymentOptions.mpesa && (
+                <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/20 text-amber-200 text-xs">
+                  M-Pesa is not configured yet. Add your Daraja credentials to <code className="font-mono">backend/.env</code> and
+                  restart the server; cash payments work in the meantime.
                 </div>
-                <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
-                  <span className="text-xs text-slate-400 block mb-1">Scheduled Auto-Retries</span>
-                  <div className="text-2xl font-bold text-sky-400">
-                    {dunningList.filter((d) => d.status === 'SCHEDULED').length}
-                  </div>
+              )}
+              {paymentOptions?.mpesa && paymentOptions.mpesaEnvironment === 'sandbox' && (
+                <div className="p-3 rounded-2xl bg-blue-500/5 border border-blue-500/20 text-blue-200 text-xs">
+                  Using the Daraja <strong>sandbox</strong>: prompts are test transactions.
                 </div>
-                <div className="glass-panel p-4 rounded-xl border border-slate-800/80">
-                  <span className="text-xs text-slate-400 block mb-1">Recovery Successes</span>
-                  <div className="text-2xl font-bold text-emerald-400">
-                    {dunningList.filter((d) => d.status === 'SUCCESSFUL').length}
-                  </div>
-                </div>
-              </div>
-
-              <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm text-slate-300">
-                    <thead className="bg-slate-900/80 text-xs font-semibold uppercase text-slate-400 border-b border-slate-800">
+              )}
+              <div className="glass-panel rounded-3xl border border-slate-800 overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-900/80 text-slate-400 uppercase tracking-wider">
+                    <tr>
+                      <th className="p-4">Sent</th>
+                      <th className="p-4">Member</th>
+                      <th className="p-4">For</th>
+                      <th className="p-4">Amount</th>
+                      <th className="p-4">Phone</th>
+                      <th className="p-4">Status</th>
+                      <th className="p-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {mpesaRequests.length === 0 ? (
                       <tr>
-                        <th className="p-4">Member & Subscription</th>
-                        <th className="p-4">Attempt</th>
-                        <th className="p-4">Status</th>
-                        <th className="p-4">Next Retry</th>
-                        <th className="p-4">Failure Reason</th>
-                        <th className="p-4 text-right">Recovery</th>
+                        <td colSpan={7} className="p-8 text-center text-slate-500">
+                          No M-Pesa prompts have been sent yet.
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
-                      {dunningList.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="p-8 text-center text-slate-500">
-                            Zero past due payments! All member accounts are currently healthy.
+                    ) : (
+                      mpesaRequests.map((r) => (
+                        <tr key={r.id ?? r.createdAt} className="hover:bg-slate-900/40">
+                          <td className="p-4 text-slate-400 whitespace-nowrap">
+                            {r.createdAt ? new Date(r.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : ''}
+                          </td>
+                          <td className="p-4">
+                            <p className="font-bold text-white">{r.memberName}</p>
+                            <p className="text-slate-500 font-mono text-[11px]">{r.memberCode}</p>
+                          </td>
+                          <td className="p-4 text-slate-300">
+                            {r.purpose === 'UPGRADE' ? 'Upgrade to ' : ''}
+                            {r.planName}
+                          </td>
+                          <td className="p-4 font-bold text-white tabular-nums">{formatCurrency(r.amount)}</td>
+                          <td className="p-4 font-mono text-slate-400">{r.phone}</td>
+                          <td className="p-4">
+                            <span
+                              className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border ${
+                                r.status === 'SUCCESS'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                  : r.status === 'PENDING'
+                                    ? 'bg-amber-500/10 text-amber-300 border-amber-500/20'
+                                    : 'bg-rose-500/10 text-rose-300 border-rose-500/20'
+                              }`}
+                            >
+                              {r.status}
+                            </span>
+                            <p className="text-[11px] text-slate-500 mt-1 max-w-xs">
+                              {r.mpesaReceipt ? `Ref ${r.mpesaReceipt}` : r.message}
+                            </p>
+                          </td>
+                          <td className="p-4 text-right">
+                            {r.status === 'PENDING' && r.id && (
+                              <button
+                                onClick={() => handleCheckMpesa(r.id!)}
+                                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold"
+                              >
+                                Check status
+                              </button>
+                            )}
                           </td>
                         </tr>
-                      ) : (
-                        dunningList.map((d) => (
-                          <tr key={d.id} className="hover:bg-slate-900/40">
-                            <td className="p-4 font-bold text-white">
-                              {d.memberName}
-                              <span className="block text-[11px] text-slate-400 font-normal">
-                                {d.memberEmail} · {d.planName}
-                              </span>
-                            </td>
-                            <td className="p-4">
-                              <span className="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 text-xs font-mono">
-                                {d.attemptNumber} / {d.maxAttempts}
-                              </span>
-                            </td>
-                            <td className="p-4">
-                              <span
-                                className={`px-2.5 py-1 rounded-full text-[10px] font-semibold border ${
-                                  d.status === 'SUCCESSFUL'
-                                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                                    : d.status === 'SCHEDULED'
-                                    ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                                    : d.status === 'EXHAUSTED'
-                                    ? 'bg-purple-500/10 text-purple-400 border-purple-500/30'
-                                    : 'bg-red-500/10 text-red-400 border-red-500/30'
-                                }`}
-                              >
-                                {d.status}
-                              </span>
-                            </td>
-                            <td className="p-4 text-slate-300">
-                              {d.nextRetryDate ? new Date(d.nextRetryDate).toLocaleString() : '—'}
-                            </td>
-                            <td className="p-4 text-slate-400 text-xs max-w-xs truncate">
-                              {d.failureReason || 'Card declined / Insufficient funds'}
-                            </td>
-                            <td className="p-4 text-right">
-                              {(d.status === 'SCHEDULED' || d.status === 'FAILED') && (
-                                <button
-                                  onClick={() => handleRetryDunning(d.id)}
-                                  className="px-3 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-lg text-xs font-semibold inline-flex items-center space-x-1"
-                                >
-                                  <RefreshCw className="w-3.5 h-3.5" />
-                                  <span>Retry Now</span>
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}
 
-          {/* SUB-VIEW 4: WEBHOOK LOGS & VERIFICATION */}
           {revenueSubTab === 'webhooks' && (
             <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
               <div className="p-4 border-b border-slate-800/80 bg-slate-900/50 flex items-center justify-between">
@@ -1516,7 +1515,7 @@ export const AdminDashboardPage: React.FC = () => {
                     <span>Cryptographically Verified Ingestion Queue</span>
                   </h4>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Live HMAC-SHA256 signature verification & idempotent deduplication for Stripe & M-Pesa Daraja.
+                    M-Pesa Daraja callbacks (only received when a public callback URL is configured). Every payment is still confirmed with Safaricom before activation.
                   </p>
                 </div>
               </div>
@@ -1545,11 +1544,7 @@ export const AdminDashboardPage: React.FC = () => {
                         <tr key={wh.id} className="hover:bg-slate-900/40">
                           <td className="p-4">
                             <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                wh.gateway === 'STRIPE'
-                                  ? 'bg-purple-900/30 text-purple-300 border border-purple-700/50'
-                                  : 'bg-emerald-900/30 text-emerald-300 border border-emerald-700/50'
-                              }`}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-900/30 text-emerald-300 border border-emerald-700/50"
                             >
                               {wh.gateway}
                             </span>
@@ -2030,7 +2025,7 @@ export const AdminDashboardPage: React.FC = () => {
                 >
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} — ${p.price.toFixed(2)} ({p.durationDays} days)
+                      {p.name} — {formatCurrency(p.price)} ({p.durationDays} days)
                     </option>
                   ))}
                 </select>
@@ -2044,35 +2039,76 @@ export const AdminDashboardPage: React.FC = () => {
               ) : prorationPreview ? (
                 <div className="p-4 bg-slate-900/60 rounded-xl border border-slate-800 space-y-2 text-xs">
                   <div className="flex justify-between text-slate-400">
-                    <span>Current Plan Credit ({prorationPreview.remainingDays} days unused @ ${prorationPreview.dailyRate.toFixed(2)}/day):</span>
-                    <span className="text-emerald-400 font-semibold">-${prorationPreview.unusedCredit.toFixed(2)}</span>
+                    <span>Current Plan Credit ({prorationPreview.remainingDays} days unused @ {formatCurrency(prorationPreview.dailyRate)}/day):</span>
+                    <span className="text-emerald-400 font-semibold">-{formatCurrency(prorationPreview.unusedCredit)}</span>
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>New Plan Price ({prorationPreview.newPlanName}):</span>
-                    <span className="text-white font-semibold">${prorationPreview.newPlanPrice.toFixed(2)}</span>
+                    <span className="text-white font-semibold">{formatCurrency(prorationPreview.newPlanPrice)}</span>
                   </div>
                   <div className="pt-2 border-t border-slate-800 flex justify-between font-bold text-sm">
                     <span className="text-white">Net Due Today:</span>
-                    <span className="text-purple-400">${prorationPreview.netChargeToday.toFixed(2)}</span>
+                    <span className="text-purple-400">{formatCurrency(prorationPreview.netChargeToday)}</span>
                   </div>
                 </div>
               ) : null}
 
-              <div className="flex space-x-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsUpgradeModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-lg shadow-purple-600/20"
-                >
-                  Apply Upgrade & Invoice
-                </button>
-              </div>
+              <fieldset>
+                <legend className="block text-xs font-semibold text-slate-300 uppercase mb-1">Payment</legend>
+                <div className="grid grid-cols-2 gap-2" role="radiogroup">
+                  {(['CASH', 'MPESA'] as const)
+                    .filter((m) => m === 'CASH' || paymentOptions?.mpesa)
+                    .map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        role="radio"
+                        aria-checked={upgradeMethod === m}
+                        onClick={() => setUpgradeMethod(m)}
+                        className={`py-2 rounded-xl text-xs font-semibold border ${
+                          upgradeMethod === m ? 'bg-purple-600 border-purple-500 text-white' : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {m === 'CASH' ? 'Cash at desk' : 'M-Pesa prompt'}
+                      </button>
+                    ))}
+                </div>
+              </fieldset>
+
+              {upgradeMethod === 'MPESA' && prorationPreview ? (
+                <MpesaPayment
+                  key={upgradeTargetPlanId}
+                  purpose="UPGRADE"
+                  planId={upgradeTargetPlanId}
+                  subscriptionId={subToUpgrade.id}
+                  memberProfileId={subToUpgrade.memberProfileId}
+                  amount={prorationPreview.netChargeToday}
+                  payerLabel="the member"
+                  onSuccess={() => {
+                    setActionMessage(`Plan changed for ${subToUpgrade.memberName}. M-Pesa payment received.`);
+                    loadSubscriptions();
+                    loadInvoices();
+                    window.setTimeout(() => setIsUpgradeModalOpen(false), 1500);
+                  }}
+                  onCancel={() => setIsUpgradeModalOpen(false)}
+                />
+              ) : (
+                <div className="flex space-x-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsUpgradeModalOpen(false)}
+                    className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-lg shadow-purple-600/20"
+                  >
+                    Record cash & change plan
+                  </button>
+                </div>
+              )}
             </form>
           </div>
         </div>
@@ -2121,17 +2157,17 @@ export const AdminDashboardPage: React.FC = () => {
                   <option value="" disabled>Select a plan...</option>
                   {plans.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} — ${p.price.toFixed(2)}
+                      {p.name} — {formatCurrency(p.price)}
                     </option>
                   ))}
                 </select>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Amount ($)</label>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Amount (KES)</label>
                   <input
                     type="number"
-                    step="0.01"
+                    step="1"
                     min="0"
                     required
                     value={counterPaymentAmount}
@@ -2143,17 +2179,33 @@ export const AdminDashboardPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Method</label>
                   <select
                     value={counterPaymentMethod}
-                    onChange={(e) => setCounterPaymentMethod(e.target.value as PaymentMethod)}
+                    onChange={(e) => setCounterPaymentMethod(e.target.value as 'CASH' | 'MPESA')}
                     className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
                   >
                     <option value="CASH">Cash</option>
-                    <option value="CARD">Physical POS Card</option>
-                    <option value="BANK_TRANSFER">Bank Wire Transfer</option>
-                    <option value="STRIPE">Stripe Counter</option>
-                    <option value="MPESA">M-Pesa Direct</option>
+                    <option value="MPESA">M-Pesa (already paid to Paybill/Till)</option>
                   </select>
                 </div>
               </div>
+              {counterPaymentMethod === 'MPESA' && (
+                <div>
+                  <label htmlFor="counter-mpesa-code" className="block text-xs font-semibold text-slate-300 uppercase mb-1">
+                    M-Pesa confirmation code
+                  </label>
+                  <input
+                    id="counter-mpesa-code"
+                    required
+                    value={counterMpesaCode}
+                    onChange={(e) => setCounterMpesaCode(e.target.value.toUpperCase())}
+                    maxLength={10}
+                    pattern="[A-Za-z0-9]{10}"
+                    title="10 letters/digits from the M-Pesa SMS, e.g. QKJ4ABC123"
+                    autoComplete="off"
+                    placeholder="e.g. QKJ4ABC123"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm font-mono tracking-widest"
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Notes / Reference (Optional)</label>
                 <input
@@ -2161,7 +2213,7 @@ export const AdminDashboardPage: React.FC = () => {
                   value={counterPaymentNotes}
                   onChange={(e) => setCounterPaymentNotes(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
-                  placeholder="Receipt number, terminal auth code, etc."
+                  placeholder="Anything staff should know about this payment"
                 />
               </div>
               <div className="flex space-x-3 pt-2">

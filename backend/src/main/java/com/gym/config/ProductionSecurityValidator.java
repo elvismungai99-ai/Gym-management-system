@@ -15,9 +15,8 @@ import java.util.List;
  * Fail-fast guard against insecure deployments.
  *
  * Outside the {@code dev}/{@code test} profiles the application refuses to start when it
- * would run with publicly known default secrets, wildcard CORS, insecure cookies, or with
- * simulated payment gateways that would grant memberships without collecting money.
- * (In LIVE mode simulated gateways are refused at runtime by PaymentGatewayRegistry.)
+ * would run with publicly known default secrets, wildcard CORS, insecure cookies, or an
+ * M-Pesa callback URL that is not protected by a strong secret token.
  */
 @Slf4j
 @Component
@@ -37,8 +36,14 @@ public class ProductionSecurityValidator {
     @Value("${app.auth.refresh-cookie.secure:true}")
     private boolean secureCookie;
 
-    @Value("${gym.payment.mode:SIMULATION}")
-    private String paymentMode;
+    @Value("${gym.payment.mpesa.callback-url:}")
+    private String mpesaCallbackUrl;
+
+    @Value("${gym.payment.mpesa.callback-token:}")
+    private String mpesaCallbackToken;
+
+    @Value("${gym.payment.mpesa.base-url-override:}")
+    private String mpesaBaseUrlOverride;
 
     public ProductionSecurityValidator(Environment environment) {
         this.environment = environment;
@@ -51,7 +56,7 @@ public class ProductionSecurityValidator {
         List<String> problems = collectProblems();
 
         if (problems.isEmpty()) {
-            log.info("[SECURITY] Startup security configuration check passed (payment mode: {})", paymentMode);
+            log.info("[SECURITY] Startup security configuration check passed");
             return;
         }
 
@@ -81,8 +86,17 @@ public class ProductionSecurityValidator {
             problems.add("Refresh cookie must be Secure (app.auth.refresh-cookie.secure=true)");
         }
 
-        if (!"LIVE".equalsIgnoreCase(paymentMode)) {
-            problems.add("gym.payment.mode must be LIVE: SIMULATION gateways would activate unpaid memberships");
+        if (mpesaBaseUrlOverride != null && !mpesaBaseUrlOverride.isBlank()) {
+            problems.add("gym.payment.mpesa.base-url-override is for local testing only and must not be set");
+        }
+
+        if (mpesaCallbackUrl != null && !mpesaCallbackUrl.isBlank()) {
+            if (!mpesaCallbackUrl.startsWith("https://")) {
+                problems.add("MPESA_CALLBACK_URL must be an https:// URL");
+            }
+            if (mpesaCallbackToken == null || mpesaCallbackToken.length() < 24) {
+                problems.add("MPESA_CALLBACK_TOKEN must be a random value of at least 24 characters when MPESA_CALLBACK_URL is set");
+            }
         }
 
         return problems;

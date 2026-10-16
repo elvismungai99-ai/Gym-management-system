@@ -4,7 +4,7 @@ WORKDIR /app
 COPY package.json yarn.lock ./
 RUN yarn install --frozen-lockfile --non-interactive
 COPY . .
-ARG VITE_CURRENCY=USD
+ARG VITE_CURRENCY=KES
 ENV VITE_CURRENCY=${VITE_CURRENCY}
 RUN yarn build
 

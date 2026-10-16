@@ -4,20 +4,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.gym.config.*;
 import com.gym.dto.AuthDTOs.*;
-import com.gym.dto.BillingDTOs.DunningAttemptResponse;
 import com.gym.dto.CheckInDTOs.CheckInRequest;
 import com.gym.dto.CheckInDTOs.CheckInResponse;
 import com.gym.entity.*;
 import com.gym.exception.BusinessRuleException;
 import com.gym.exception.ResourceNotFoundException;
-import com.gym.exception.WebhookVerificationException;
-import com.gym.gateway.PaymentGateway;
-import com.gym.gateway.PaymentGatewayRegistry;
-import com.gym.gateway.WebhookHeaders;
-import com.gym.gateway.dto.PaymentGatewayDTOs.WebhookValidationResult;
-import com.gym.gateway.impl.ManualCashGateway;
-import com.gym.gateway.impl.MpesaPaymentGateway;
-import com.gym.gateway.impl.StripePaymentGateway;
 import com.gym.repository.*;
 import com.gym.security.ResourceSecurityService;
 import com.gym.service.*;
@@ -68,9 +59,6 @@ public class SecurityHardeningVerificationRunner {
         run("Refresh token rotation & reuse detection", SecurityHardeningVerificationRunner::testRefreshTokenRotationAndReuseDetection);
         run("JWT issuer & token id", SecurityHardeningVerificationRunner::testJwtIssuerEnforcementAndTokenIds);
         run("Subscription & invoice IDOR", SecurityHardeningVerificationRunner::testSubscriptionAndInvoiceIdorPrevention);
-        run("Payment gateway bypass", SecurityHardeningVerificationRunner::testPaymentGatewayBypassPrevention);
-        run("Webhook forgery", SecurityHardeningVerificationRunner::testWebhookForgeryPrevention);
-        run("Webhook pipeline", SecurityHardeningVerificationRunner::testWebhookPipelineRejectionsAndFailureRecording);
         run("Check-in access control", SecurityHardeningVerificationRunner::testCheckInAccessEnforcementAndOverride);
         run("Client IP spoofing", SecurityHardeningVerificationRunner::testClientIpResolverIgnoresSpoofedHeaders);
         run("Startup secret validation", SecurityHardeningVerificationRunner::testProductionSecurityValidator);
@@ -267,124 +255,6 @@ public class SecurityHardeningVerificationRunner {
         assertTrue(security.canAccessInvoice(admin, invId), "IDOR: admin can download any invoice");
     }
 
-    // ------------------------------------------------------------------------------
-    // 5. Payment bypass
-    // ------------------------------------------------------------------------------
-
-    private static void testPaymentGatewayBypassPrevention() {
-        StripePaymentGateway stripe = new StripePaymentGateway();
-        MpesaPaymentGateway mpesa = new MpesaPaymentGateway();
-        ManualCashGateway manual = new ManualCashGateway();
-
-        PaymentGatewayRegistry simulation = new PaymentGatewayRegistry(List.of(stripe, mpesa, manual));
-        ReflectionTestUtils.setField(simulation, "paymentMode", "SIMULATION");
-        assertTrue(simulation.getGateway("STRIPE") == stripe, "Payments: simulated gateways usable in SIMULATION mode");
-
-        assertThrows(AccessDeniedException.class, () -> simulation.getSelfServiceGateway("MANUAL"),
-                "Payments: members cannot self-charge through the MANUAL counter gateway (free membership exploit)");
-        assertTrue(simulation.getSelfServiceGateway("STRIPE") == stripe, "Payments: members can self-charge via online gateways");
-
-        PaymentGatewayRegistry live = new PaymentGatewayRegistry(List.of(stripe, mpesa, manual));
-        ReflectionTestUtils.setField(live, "paymentMode", "LIVE");
-        BusinessRuleException ex = assertThrows(BusinessRuleException.class, () -> live.getGateway("STRIPE"),
-                "Payments: simulated Stripe refused in LIVE mode");
-        assertTrue(ex != null && "GATEWAY_UNAVAILABLE".equals(ex.getCode()), "Payments: LIVE refusal carries GATEWAY_UNAVAILABLE code");
-        assertThrows(BusinessRuleException.class, () -> live.getGateway("MPESA"), "Payments: simulated M-Pesa refused in LIVE mode");
-        assertTrue(live.getGateway("MANUAL") == manual, "Payments: staff counter gateway remains available in LIVE mode");
-        assertTrue(live.getAvailableGateways().equals(List.of("MANUAL")), "Payments: LIVE mode advertises only real gateways");
-    }
-
-    // ------------------------------------------------------------------------------
-    // 6. Webhook forgery
-    // ------------------------------------------------------------------------------
-
-    private static void testWebhookForgeryPrevention() {
-        ManualCashGateway manual = new ManualCashGateway();
-        assertTrue(!manual.validateWebhook("{}", Map.of()).isValid(), "Webhook: MANUAL gateway rejects all inbound webhooks");
-        assertTrue(!manual.supportsWebhooks(), "Webhook: MANUAL gateway declares no webhook support");
-
-        MpesaPaymentGateway mpesa = new MpesaPaymentGateway();
-        String callback = "{\"Body\":{\"stkCallback\":{\"CheckoutRequestID\":\"ws_CO_123\",\"ResultCode\":0,\"ResultDesc\":\"OK\"}}}";
-
-        assertTrue(!mpesa.validateWebhook(callback, Map.of()).isValid(), "Webhook: M-Pesa rejects callbacks when no callback token is configured");
-
-        ReflectionTestUtils.setField(mpesa, "callbackToken", "s3cr3t-callback-token-value-123456");
-        assertTrue(!mpesa.validateWebhook(callback, Map.of()).isValid(), "Webhook: M-Pesa rejects callbacks without token (forged STK success)");
-        assertTrue(!mpesa.validateWebhook(callback, Map.of(WebhookHeaders.CALLBACK_TOKEN, "guess")).isValid(), "Webhook: M-Pesa rejects wrong callback token");
-
-        WebhookValidationResult ok = mpesa.validateWebhook(callback, Map.of(WebhookHeaders.CALLBACK_TOKEN, "s3cr3t-callback-token-value-123456"));
-        assertTrue(ok.isValid() && "ws_CO_123".equals(ok.getEventId()), "Webhook: M-Pesa accepts callback with correct token");
-
-        String noId = "{\"Body\":{\"stkCallback\":{\"ResultCode\":0}}}";
-        assertTrue(!mpesa.validateWebhook(noId, Map.of(WebhookHeaders.CALLBACK_TOKEN, "s3cr3t-callback-token-value-123456")).isValid(),
-                "Webhook: M-Pesa callback without CheckoutRequestID rejected (no synthetic ids)");
-
-        ReflectionTestUtils.setField(mpesa, "allowedIpsCsv", "196.201.214.200");
-        assertTrue(!mpesa.validateWebhook(callback, Map.of(WebhookHeaders.CALLBACK_TOKEN, "s3cr3t-callback-token-value-123456",
-                WebhookHeaders.CLIENT_IP, "6.6.6.6")).isValid(), "Webhook: M-Pesa IP allowlist blocks unknown sources");
-        assertTrue(mpesa.validateWebhook(callback, Map.of(WebhookHeaders.CALLBACK_TOKEN, "s3cr3t-callback-token-value-123456",
-                WebhookHeaders.CLIENT_IP, "196.201.214.200")).isValid(), "Webhook: M-Pesa IP allowlist admits Safaricom source");
-
-        StripePaymentGateway stripe = new StripePaymentGateway();
-        ReflectionTestUtils.setField(stripe, "webhookSecret", "whsec_demo_placeholder");
-        String event = "{\"id\":\"evt_1\",\"type\":\"checkout.session.completed\",\"data\":{\"object\":{}}}";
-        String header = "t=" + (System.currentTimeMillis() / 1000) + ",v1=test_sig_forged";
-
-        ReflectionTestUtils.setField(stripe, "paymentMode", "LIVE");
-        assertTrue(!stripe.validateWebhook(event, Map.of("stripe-signature", header)).isValid(),
-                "Webhook: forged Stripe 'test_sig_' signature rejected outside SIMULATION mode");
-        ReflectionTestUtils.setField(stripe, "paymentMode", "SIMULATION");
-        assertTrue(stripe.validateWebhook(event, Map.of("stripe-signature", header)).isValid(),
-                "Webhook: demo signature still works for local SIMULATION testing");
-    }
-
-    private static void testWebhookPipelineRejectionsAndFailureRecording() {
-        PaymentGatewayRegistry reg = mock(PaymentGatewayRegistry.class);
-        WebhookEventRepository whRepo = mock(WebhookEventRepository.class);
-        MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
-        AuditService audit = mock(AuditService.class);
-        WebhookEventRecorder recorder = mock(WebhookEventRecorder.class);
-        InvoiceNumberGenerator numbers = mock(InvoiceNumberGenerator.class);
-
-        WebhookService service = new WebhookService(reg, whRepo, subRepo, mock(MemberProfileRepository.class),
-                mock(MembershipPlanRepository.class), mock(PaymentRepository.class), mock(InvoiceRepository.class),
-                mock(DunningService.class), audit, numbers, recorder);
-
-        when(reg.getGateway("MANUAL")).thenReturn(new ManualCashGateway());
-        assertThrows(WebhookVerificationException.class, () -> service.processWebhook("MANUAL", "{}", Map.of(), null),
-                "Pipeline: webhook to non-webhook gateway rejected before parsing");
-
-        when(reg.getGateway("BOGUS")).thenThrow(new IllegalArgumentException("Unsupported payment gateway: BOGUS"));
-        assertThrows(WebhookVerificationException.class, () -> service.processWebhook("BOGUS", "{}", Map.of(), null),
-                "Pipeline: unknown gateway rejected as verification failure");
-
-        PaymentGateway gw = mock(PaymentGateway.class);
-        when(gw.supportsWebhooks()).thenReturn(true);
-        when(reg.getGateway("STRIPE")).thenReturn(gw);
-        when(gw.validateWebhook(any(), any())).thenReturn(WebhookValidationResult.builder().valid(false).errorMessage("bad sig").build());
-        assertThrows(WebhookVerificationException.class, () -> service.processWebhook("STRIPE", "{}", Map.of(), null),
-                "Pipeline: invalid signature raises WebhookVerificationException");
-        verify(audit).log(eq("WEBHOOK_REJECTED"), eq("WEBHOOK"), eq("STRIPE"), anyString());
-        assertTrue(true, "Pipeline: rejected webhook is audited");
-
-        // Valid signature but processing explodes -> failure recorded in separate tx
-        when(gw.validateWebhook(any(), any())).thenReturn(WebhookValidationResult.builder()
-                .valid(true).eventId("evt_boom").eventType("invoice.payment_failed").build());
-        when(whRepo.findByGatewayAndEventId("STRIPE", "evt_boom")).thenReturn(Optional.empty());
-        when(subRepo.findFirstByGatewaySubscriptionId("sub_x")).thenThrow(new RuntimeException("db down"));
-        String payload = "{\"data\":{\"object\":{\"subscription\":\"sub_x\"}}}";
-        assertThrows(IllegalStateException.class, () -> service.processWebhook("STRIPE", payload, Map.of(), null),
-                "Pipeline: processing failure propagates so the gateway retries");
-        verify(recorder).markFailed(eq("STRIPE"), eq("evt_boom"), any(), any(), any(), eq("db down"));
-        assertTrue(true, "Pipeline: failure state persisted via independent transaction");
-        verify(subRepo, never()).findAll();
-        assertTrue(true, "Pipeline: no full-table subscription scans");
-    }
-
-    // ------------------------------------------------------------------------------
-    // 7. Check-in enforcement
-    // ------------------------------------------------------------------------------
-
     private static void testCheckInAccessEnforcementAndOverride() {
         MemberProfileRepository profileRepo = mock(MemberProfileRepository.class);
         MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
@@ -521,27 +391,34 @@ public class SecurityHardeningVerificationRunner {
 
     private static void testProductionSecurityValidator() {
         ProductionSecurityValidator prodDefaults = validator(profileEnv("postgres"),
-                JWT_SECRET, "https://gym.example.com", true, "LIVE");
+                JWT_SECRET, "https://gym.example.com", true);
         assertThrows(IllegalStateException.class, prodDefaults::validate, "Startup: production refuses to boot with the default JWT secret");
 
-        ProductionSecurityValidator prodSimulation = validator(profileEnv("postgres"),
-                "a-very-long-random-production-secret-value-0123456789", "https://gym.example.com", true, "SIMULATION");
-        assertThrows(IllegalStateException.class, prodSimulation::validate, "Startup: production refuses SIMULATION payment mode");
+        ProductionSecurityValidator prodWeakCallback = validator(profileEnv("postgres"),
+                "a-very-long-random-production-secret-value-0123456789", "https://gym.example.com", true);
+        ReflectionTestUtils.setField(prodWeakCallback, "mpesaCallbackUrl", "https://gym.example.com/api/v1/webhooks/mpesa");
+        ReflectionTestUtils.setField(prodWeakCallback, "mpesaCallbackToken", "short");
+        assertThrows(IllegalStateException.class, prodWeakCallback::validate, "Startup: public M-Pesa callback without a strong token refused");
+
+        ProductionSecurityValidator prodMockDaraja = validator(profileEnv("postgres"),
+                "a-very-long-random-production-secret-value-0123456789", "https://gym.example.com", true);
+        ReflectionTestUtils.setField(prodMockDaraja, "mpesaBaseUrlOverride", "http://evil.example");
+        assertThrows(IllegalStateException.class, prodMockDaraja::validate, "Startup: Daraja base-URL override refused outside dev");
 
         ProductionSecurityValidator prodWildcard = validator(profileEnv("postgres"),
-                "a-very-long-random-production-secret-value-0123456789", "*", true, "LIVE");
+                "a-very-long-random-production-secret-value-0123456789", "*", true);
         assertThrows(IllegalStateException.class, prodWildcard::validate, "Startup: production refuses wildcard CORS");
 
         ProductionSecurityValidator prodInsecureCookie = validator(profileEnv("postgres"),
-                "a-very-long-random-production-secret-value-0123456789", "https://gym.example.com", false, "LIVE");
+                "a-very-long-random-production-secret-value-0123456789", "https://gym.example.com", false);
         assertThrows(IllegalStateException.class, prodInsecureCookie::validate, "Startup: production refuses non-Secure refresh cookie");
 
         ProductionSecurityValidator prodGood = validator(profileEnv("postgres"),
-                "a-very-long-random-production-secret-value-0123456789", "https://gym.example.com", true, "LIVE");
+                "a-very-long-random-production-secret-value-0123456789", "https://gym.example.com", true);
         assertNoThrow(prodGood::validate, "Startup: hardened production configuration boots");
 
         ProductionSecurityValidator dev = validator(profileEnv("dev"),
-                JWT_SECRET, "http://localhost:5173", false, "SIMULATION");
+                JWT_SECRET, "http://localhost:5173", false);
         assertNoThrow(dev::validate, "Startup: dev profile only warns about demo secrets");
     }
 
@@ -551,15 +428,6 @@ public class SecurityHardeningVerificationRunner {
         u.setPassword("$2a$12$secretHashValue");
         String json = mapper.writeValueAsString(u);
         assertTrue(!json.contains("secretHashValue") && !json.contains("\"password\""), "Disclosure: password hash never serialised from User entity");
-
-        MemberProfile p = profile(u);
-        MemberSubscription s = MemberSubscription.builder().id(UUID.randomUUID()).memberProfile(p)
-                .plan(MembershipPlan.builder().name("Gold").build()).build();
-        DunningAttempt attempt = DunningAttempt.builder().id(UUID.randomUUID()).subscription(s)
-                .attemptNumber(1).maxAttempts(3).status(DunningStatus.SCHEDULED).build();
-        String dto = mapper.writeValueAsString(DunningAttemptResponse.from(attempt));
-        assertTrue(dto.contains("leak@gym.com") && dto.contains("Gold") && !dto.contains("secretHashValue"),
-                "Disclosure: dunning endpoint returns flat DTO matching the UI contract");
 
         GlobalExceptionHandler handler = new GlobalExceptionHandler();
         MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/v1/anything");
@@ -616,12 +484,11 @@ public class SecurityHardeningVerificationRunner {
                 mock(AuditService.class), mock(RefreshTokenService.class));
     }
 
-    private static ProductionSecurityValidator validator(MockEnvironment env, String secret, String cors, boolean secureCookie, String mode) {
+    private static ProductionSecurityValidator validator(MockEnvironment env, String secret, String cors, boolean secureCookie) {
         ProductionSecurityValidator v = new ProductionSecurityValidator(env);
         ReflectionTestUtils.setField(v, "jwtSecret", secret);
         ReflectionTestUtils.setField(v, "corsOrigins", cors);
         ReflectionTestUtils.setField(v, "secureCookie", secureCookie);
-        ReflectionTestUtils.setField(v, "paymentMode", mode);
         return v;
     }
 

@@ -2,12 +2,6 @@ package com.gym;
 
 import com.gym.dto.BillingDTOs.*;
 import com.gym.entity.*;
-import com.gym.gateway.PaymentGateway;
-import com.gym.gateway.PaymentGatewayRegistry;
-import com.gym.gateway.dto.PaymentGatewayDTOs.*;
-import com.gym.gateway.impl.ManualCashGateway;
-import com.gym.gateway.impl.MpesaPaymentGateway;
-import com.gym.gateway.impl.StripePaymentGateway;
 import com.gym.repository.*;
 import com.gym.service.*;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -32,13 +26,9 @@ public class RevenueEngineVerificationRunner {
         System.out.println("  RUNNING PHASE 2 REVENUE ENGINE TEST SUITE       ");
         System.out.println("==================================================");
 
-        testPaymentGatewayAbstractionAndRegistry();
         testSubscriptionLifecycleFreezeAndUnfreeze();
         testSubscriptionCancellation();
         testProrationCalculationOnUpgrade();
-        testWebhookCryptographicSignatureVerification();
-        testWebhookIdempotency();
-        testDunningRetryAndExhaustionLifecycle();
         testPdfInvoiceGeneration();
 
         System.out.println("==================================================");
@@ -70,71 +60,6 @@ public class RevenueEngineVerificationRunner {
         }
     }
 
-    private static void testPaymentGatewayAbstractionAndRegistry() {
-        System.out.println("\n[1] Payment Gateway Abstraction & Dynamic Registry");
-
-        StripePaymentGateway stripe = new StripePaymentGateway();
-        ReflectionTestUtils.setField(stripe, "secretKey", "sk_test_123");
-        ReflectionTestUtils.setField(stripe, "webhookSecret", "whsec_test_secret");
-
-        MpesaPaymentGateway mpesa = new MpesaPaymentGateway();
-        ReflectionTestUtils.setField(mpesa, "businessShortCode", "174379");
-        ReflectionTestUtils.setField(mpesa, "passkey", "test_passkey");
-
-        ManualCashGateway manual = new ManualCashGateway();
-
-        PaymentGatewayRegistry registry = new PaymentGatewayRegistry(List.of(stripe, mpesa, manual));
-
-        assertTrue(registry.hasGateway("STRIPE"), "Registry contains STRIPE");
-        assertTrue(registry.hasGateway("MPESA"), "Registry contains MPESA");
-        assertTrue(registry.hasGateway("MANUAL"), "Registry contains MANUAL");
-        assertEquals("STRIPE", registry.getGateway("stripe").getGatewayId(), "Registry resolves case-insensitive");
-
-        // Hosted Checkout Session Creation
-        CheckoutSessionRequest sessionReq = CheckoutSessionRequest.builder()
-                .memberProfileId(UUID.randomUUID())
-                .amount(new BigDecimal("49.99"))
-                .currency("USD")
-                .customerEmail("member@example.com")
-                .build();
-        HostedCheckoutResponse sessionRes = stripe.createHostedCheckoutSession(sessionReq);
-        assertTrue(sessionRes.getCheckoutUrl().contains("checkout.stripe.com"), "Stripe hosted checkout URL created");
-        assertEquals("STRIPE", sessionRes.getGateway(), "Gateway ID matches in response");
-
-        // Tokenized Charge Success
-        ChargeTokenRequest chargeReq = ChargeTokenRequest.builder()
-                .paymentMethodToken("pm_card_visa")
-                .amount(new BigDecimal("49.99"))
-                .currency("USD")
-                .customerEmail("member@example.com")
-                .build();
-        PaymentResult chargeRes = stripe.chargeToken(chargeReq);
-        assertTrue(chargeRes.isSuccess(), "Token charge succeeded");
-        assertTrue(chargeRes.getTransactionId().startsWith("ch_"), "Stripe transaction ID generated");
-
-        // Tokenized Charge Decline Handling
-        ChargeTokenRequest failReq = ChargeTokenRequest.builder()
-                .paymentMethodToken("pm_card_fail_funds")
-                .amount(new BigDecimal("49.99"))
-                .currency("USD")
-                .customerEmail("member@example.com")
-                .build();
-        PaymentResult failRes = stripe.chargeToken(failReq);
-        assertTrue(!failRes.isSuccess(), "Simulated declined card handled gracefully");
-        assertTrue(failRes.getErrorMessage().contains("declined"), "Error message captured");
-
-        // M-Pesa STK Push
-        CheckoutSessionRequest mpesaReq = CheckoutSessionRequest.builder()
-                .customerPhone("0712345678")
-                .amount(new BigDecimal("5000.00"))
-                .currency("KES")
-                .build();
-        HostedCheckoutResponse mpesaRes = mpesa.createHostedCheckoutSession(mpesaReq);
-        assertEquals("MPESA", mpesaRes.getGateway(), "M-Pesa gateway response");
-        assertEquals("KES", mpesaRes.getCurrency(), "M-Pesa currency KES");
-        assertTrue(mpesaRes.getInstructions().contains("254712345678"), "M-Pesa phone number normalized to E.164");
-    }
-
     private static void testSubscriptionLifecycleFreezeAndUnfreeze() {
         System.out.println("\n[2] Subscription Lifecycle: Freeze and Unfreeze (Days Preserved)");
 
@@ -142,12 +67,10 @@ public class RevenueEngineVerificationRunner {
         MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
         PaymentRepository payRepo = mock(PaymentRepository.class);
         InvoiceRepository invRepo = mock(InvoiceRepository.class);
-        PaymentGatewayRegistry reg = mock(PaymentGatewayRegistry.class);
-        DunningService dunning = mock(DunningService.class);
         AuditService audit = mock(AuditService.class);
 
         SubscriptionLifecycleService service = new SubscriptionLifecycleService(
-                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit, invoiceNumbers()
+                subRepo, planRepo, payRepo, invRepo, audit, invoiceNumbers(), mock(EmailService.class)
         );
 
         UUID subId = UUID.randomUUID();
@@ -203,12 +126,10 @@ public class RevenueEngineVerificationRunner {
         MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
         PaymentRepository payRepo = mock(PaymentRepository.class);
         InvoiceRepository invRepo = mock(InvoiceRepository.class);
-        PaymentGatewayRegistry reg = mock(PaymentGatewayRegistry.class);
-        DunningService dunning = mock(DunningService.class);
         AuditService audit = mock(AuditService.class);
 
         SubscriptionLifecycleService service = new SubscriptionLifecycleService(
-                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit, invoiceNumbers()
+                subRepo, planRepo, payRepo, invRepo, audit, invoiceNumbers(), mock(EmailService.class)
         );
 
         UUID subId = UUID.randomUUID();
@@ -257,12 +178,10 @@ public class RevenueEngineVerificationRunner {
         MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
         PaymentRepository payRepo = mock(PaymentRepository.class);
         InvoiceRepository invRepo = mock(InvoiceRepository.class);
-        PaymentGatewayRegistry reg = mock(PaymentGatewayRegistry.class);
-        DunningService dunning = mock(DunningService.class);
         AuditService audit = mock(AuditService.class);
 
         SubscriptionLifecycleService service = new SubscriptionLifecycleService(
-                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit, invoiceNumbers()
+                subRepo, planRepo, payRepo, invRepo, audit, invoiceNumbers(), mock(EmailService.class)
         );
 
         UUID subId = UUID.randomUUID();
@@ -313,165 +232,26 @@ public class RevenueEngineVerificationRunner {
         assertEquals(new BigDecimal("40.00"), preview.getUnusedCredit(), "Unused credit calculated as $40.00");
         // Net charge today = $120.00 - $40.00 = $80.00
         assertEquals(new BigDecimal("80.00"), preview.getNetChargeToday(), "Net charge today is exactly $80.00");
-    }
 
-    private static void testWebhookCryptographicSignatureVerification() {
-        System.out.println("\n[5] Webhook Cryptographic HMAC-SHA256 Signature Verification");
+        // Fractional credit is rounded so the member pays whole shillings (M-Pesa/cash)
+        MembershipPlan oddPlan = MembershipPlan.builder().id(UUID.randomUUID()).name("Odd").price(new BigDecimal("100.00")).durationDays(30).build();
+        when(planRepo.findById(oddPlan.getId())).thenReturn(Optional.of(oddPlan));
+        sub.setPlan(MembershipPlan.builder().id(oldPlanId).name("Third").price(new BigDecimal("70.00")).durationDays(30).build());
+        ProrationPreviewResponse odd = service.previewProration(subId, oddPlan.getId());
+        // 70/30 = 2.3333/day * 20 = 46.67 credit -> 100 - 46.67 = 53.33 -> rounded up to 54
+        assertEquals(new BigDecimal("54.00"), odd.getNetChargeToday(), "Net charge rounded up to whole shillings (KES 54)");
+        sub.setPlan(oldPlan);
 
-        StripePaymentGateway stripe = new StripePaymentGateway();
-        String secret = "whsec_test_secret_key_123456789";
-        ReflectionTestUtils.setField(stripe, "secretKey", "sk_test_123");
-        ReflectionTestUtils.setField(stripe, "webhookSecret", secret);
-
-        String rawPayload = "{\"id\":\"evt_1001\",\"type\":\"payment_intent.succeeded\",\"data\":{\"object\":{\"id\":\"pi_123\"}}}";
-        long timestamp = System.currentTimeMillis() / 1000L;
-
-        // Calculate valid HMAC-SHA256
-        String signedData = timestamp + "." + rawPayload;
-        String validV1Sig = StripePaymentGateway.computeHmacSha256(signedData, secret);
-        String validHeader = "t=" + timestamp + ",v1=" + validV1Sig;
-
-        // 1. Valid Signature Test
-        WebhookValidationResult validRes = stripe.validateWebhook(rawPayload, Map.of("stripe-signature", validHeader));
-        assertTrue(validRes.isValid(), "Valid HMAC-SHA256 signature passes verification");
-        assertEquals("evt_1001", validRes.getEventId(), "Event ID parsed correctly");
-        assertEquals("payment_intent.succeeded", validRes.getEventType(), "Event type parsed correctly");
-
-        // 2. Tampered Payload Attack Test
-        String tamperedPayload = rawPayload + " ";
-        WebhookValidationResult tamperedRes = stripe.validateWebhook(tamperedPayload, Map.of("stripe-signature", validHeader));
-        assertTrue(!tamperedRes.isValid(), "Tampered payload rejected by HMAC signature verification");
-
-        // 3. Replay Attack Test (> 300 seconds old)
-        long oldTimestamp = timestamp - 400; // 400s in the past
-        String oldSigned = oldTimestamp + "." + rawPayload;
-        String oldSig = StripePaymentGateway.computeHmacSha256(oldSigned, secret);
-        String replayHeader = "t=" + oldTimestamp + ",v1=" + oldSig;
-
-        WebhookValidationResult replayRes = stripe.validateWebhook(rawPayload, Map.of("stripe-signature", replayHeader));
-        assertTrue(!replayRes.isValid(), "Replay attack rejected due to timestamp drift > 300s");
-        assertTrue(replayRes.getErrorMessage().contains("replay attack"), "Replay attack error recorded");
-    }
-
-    private static void testWebhookIdempotency() {
-        System.out.println("\n[6] Webhook Idempotency Key Handling");
-
-        PaymentGatewayRegistry reg = mock(PaymentGatewayRegistry.class);
-        WebhookEventRepository whRepo = mock(WebhookEventRepository.class);
-        MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
-        MemberProfileRepository profRepo = mock(MemberProfileRepository.class);
-        MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
-        PaymentRepository payRepo = mock(PaymentRepository.class);
-        InvoiceRepository invRepo = mock(InvoiceRepository.class);
-        DunningService dunning = mock(DunningService.class);
-        AuditService audit = mock(AuditService.class);
-
-        WebhookService webhookService = new WebhookService(
-                reg, whRepo, subRepo, profRepo, planRepo, payRepo, invRepo, dunning, audit, invoiceNumbers(), mock(WebhookEventRecorder.class)
-        );
-
-        PaymentGateway mockGateway = mock(PaymentGateway.class);
-        when(reg.getGateway("STRIPE")).thenReturn(mockGateway);
-        when(mockGateway.supportsWebhooks()).thenReturn(true);
-
-        String eventId = "evt_idemp_999";
-        WebhookValidationResult valResult = WebhookValidationResult.builder()
-                .valid(true)
-                .eventId(eventId)
-                .eventType("customer.subscription.deleted")
-                .resourceId(eventId)
-                .payload("{}")
-                .build();
-        when(mockGateway.validateWebhook(any(), any())).thenReturn(valResult);
-
-        // Case A: First time processing
-        when(whRepo.findByGatewayAndEventId("STRIPE", eventId)).thenReturn(Optional.empty());
-
-        WebhookService.WebhookProcessResult firstResult = webhookService.processWebhook(
-                "STRIPE", "{}", Map.of("stripe-signature", "dummy"), "idemp_key_1"
-        );
-        assertTrue(firstResult.isSuccess(), "First delivery processed successfully");
-        assertTrue(!firstResult.isIdempotentDuplicate(), "Not a duplicate on first run");
-
-        // Case B: Second time processing same eventId (Idempotent replay)
-        WebhookEvent processedEvent = WebhookEvent.builder()
-                .gateway("STRIPE")
-                .eventId(eventId)
-                .idempotencyKey("idemp_key_1")
-                .status("PROCESSED")
-                .build();
-        when(whRepo.findByGatewayAndEventId("STRIPE", eventId)).thenReturn(Optional.of(processedEvent));
-
-        WebhookService.WebhookProcessResult duplicateResult = webhookService.processWebhook(
-                "STRIPE", "{}", Map.of("stripe-signature", "dummy"), "idemp_key_1"
-        );
-        assertTrue(duplicateResult.isSuccess(), "Idempotent duplicate returns success (200 OK)");
-        assertTrue(duplicateResult.isIdempotentDuplicate(), "Flagged as idempotent duplicate");
-        assertTrue(duplicateResult.getMessage().contains("Idempotent"), "Message confirms idempotent response");
-    }
-
-    private static void testDunningRetryAndExhaustionLifecycle() {
-        System.out.println("\n[7] Automated Dunning Retry Lifecycle");
-
-        DunningAttemptRepository dunningRepo = mock(DunningAttemptRepository.class);
-        MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
-        InvoiceRepository invRepo = mock(InvoiceRepository.class);
-        PaymentRepository payRepo = mock(PaymentRepository.class);
-        PaymentGatewayRegistry reg = mock(PaymentGatewayRegistry.class);
-        EmailService email = mock(EmailService.class);
-        AuditService audit = mock(AuditService.class);
-
-        DunningService dunningService = new DunningService(
-                dunningRepo, subRepo, invRepo, payRepo, reg, email, audit, invoiceNumbers()
-        );
-
-        User user = User.builder().id(UUID.randomUUID()).email("dunning@test.com").firstName("Dave").lastName("Miller").build();
-        MemberProfile profile = MemberProfile.builder().id(UUID.randomUUID()).user(user).memberCode("M-105").build();
-        MembershipPlan plan = MembershipPlan.builder().id(UUID.randomUUID()).name("Monthly Plan").price(new BigDecimal("49.99")).durationDays(30).build();
-
-        MemberSubscription sub = MemberSubscription.builder()
-                .id(UUID.randomUUID())
-                .memberProfile(profile)
-                .plan(plan)
-                .status(SubscriptionStatus.ACTIVE)
-                .autoRenew(true)
-                .build();
-
-        Invoice invoice = Invoice.builder()
-                .id(UUID.randomUUID())
-                .invoiceNumber("INV-105")
-                .memberProfile(profile)
-                .subscription(sub)
-                .subtotal(new BigDecimal("49.99"))
-                .totalAmount(new BigDecimal("49.99"))
-                .status(InvoiceStatus.PAID)
-                .build();
-
-        when(dunningRepo.save(any(DunningAttempt.class))).thenAnswer(i -> i.getArgument(0));
-
-        // 1. Initiate Dunning
-        DunningAttempt attempt1 = dunningService.initiateDunning(sub, invoice, "Card expired");
-        assertEquals(SubscriptionStatus.PAST_DUE, sub.getStatus(), "Subscription set to PAST_DUE on dunning start");
-        assertEquals(InvoiceStatus.PAST_DUE, invoice.getStatus(), "Invoice set to PAST_DUE");
-        assertEquals(1, attempt1.getAttemptNumber(), "Attempt #1 initialized");
-        assertEquals(DunningStatus.SCHEDULED, attempt1.getStatus(), "Attempt status SCHEDULED");
-        assertEquals(LocalDate.now().plusDays(2), attempt1.getNextRetryDate(), "Next retry backoff scheduled in 2 days");
-
-        // 2. Simulate Failed Retry -> Escalates to Attempt #2 with exponential backoff (+4 days)
-        PaymentGateway mockGateway = mock(PaymentGateway.class);
-        when(reg.getGateway("STRIPE")).thenReturn(mockGateway);
-        when(mockGateway.chargeToken(any())).thenReturn(PaymentResult.builder().success(false).errorMessage("Insufficient funds").build());
-        when(dunningRepo.findById(attempt1.getId())).thenReturn(Optional.of(attempt1));
-
-        DunningAttempt attempt2 = dunningService.manualRetry(attempt1.getId(), "admin@gym.com");
-        assertEquals(2, attempt2.getAttemptNumber(), "Escalated to attempt #2");
-        assertEquals(LocalDate.now().plusDays(4), attempt2.getNextRetryDate(), "Next retry backoff scheduled in 4 days");
-
-        // 3. Simulate Max Attempts Exhaustion -> Transitions Subscription to EXPIRED
-        attempt2.setAttemptNumber(3); // Last attempt
-        DunningAttempt exhaustedAttempt = dunningService.manualRetry(attempt2.getId(), "admin@gym.com");
-        assertEquals(DunningStatus.EXHAUSTED, exhaustedAttempt.getStatus(), "Status marked EXHAUSTED after max retries");
-        assertEquals(SubscriptionStatus.EXPIRED, sub.getStatus(), "Subscription marked EXPIRED after dunning exhaustion");
+        // Cash upgrade records a payment and an itemised invoice with the unused-days credit
+        when(payRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(subRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        List<Invoice> savedInvoices = new ArrayList<>();
+        when(invRepo.save(any())).thenAnswer(inv -> { savedInvoices.add(inv.getArgument(0)); return inv.getArgument(0); });
+        Payment cash = service.applyUpgrade(sub, newPlan, preview.getNetChargeToday(), PaymentMethod.CASH, null, "admin@test.com");
+        assertTrue(cash != null && cash.getPaymentMethod() == PaymentMethod.CASH && "KES".equals(cash.getCurrency()), "Cash upgrade payment recorded in KES");
+        assertTrue(sub.getPlan() == newPlan && sub.getStatus() == SubscriptionStatus.ACTIVE, "Subscription moved to the new plan");
+        assertTrue(savedInvoices.size() == 1 && savedInvoices.get(0).getLineItems().stream().anyMatch(InvoiceLineItem::getIsProratedCredit),
+                "Invoice itemises the unused-days credit");
     }
 
     private static void testPdfInvoiceGeneration() {

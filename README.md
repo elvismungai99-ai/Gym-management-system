@@ -11,10 +11,11 @@ A modern, enterprise-grade full-stack web application designed for fitness cente
    - Instant visual validation badges: **Active** (Green), **Expiring Soon** (Amber), **Expired** (Red).
    - One-click check-in logging with daily attendance feed and live statistics.
 
-2. **Membership Plans & Hybrid Payment Ledger**:
-   - Configurable subscription tiers (Monthly, Quarterly, Annual).
-   - Record reception payments (Cash, Card, Bank Transfer) with automated digital invoice receipts.
-   - Renewal reminders and expired membership tracking.
+2. **Membership Plans & Payments (M-Pesa + Cash)**:
+   - Plans priced in Kenyan Shillings (whole shillings).
+   - **M-Pesa STK Push**: a PIN prompt is sent to the member's phone from the front desk or the member portal; the membership activates once Safaricom confirms payment.
+   - **Cash** recorded at the front desk, or an **M-Pesa code** for members who paid the Paybill/Till directly (each code can be used once).
+   - Automatic PDF invoices, prorated plan upgrades, renewal reminder emails.
 
 3. **Trainer Workout Builder**:
    - Structured routine creator with customizable sets, target reps, rest times, and target weights.
@@ -64,6 +65,17 @@ yarn dev
 
 ---
 
+## M-Pesa Setup (Daraja)
+
+1. Create an app at [developer.safaricom.co.ke](https://developer.safaricom.co.ke) with the **M-Pesa Express (Lipa Na M-Pesa Online)** product.
+2. `cp backend/.env.example backend/.env` and fill in the Consumer Key, Consumer Secret, Shortcode and Passkey.
+3. Restart the backend. **M-Pesa prompt** now appears at the front desk and in the member portal.
+
+No public URL is needed: the server checks each payment with Safaricom (STK Query) every few seconds while the
+screen is open, and every 30 seconds in the background. Without credentials the system runs cash-only.
+
+---
+
 ## First Run
 
 There are no built-in demo accounts. On a fresh database the sign-in page opens the
@@ -81,11 +93,11 @@ the backend log instead of being sent.
 | :--- | :--- |
 | Sessions | 15-min access token held **in memory only**; 7-day refresh token in an `HttpOnly`, `SameSite=Strict`, path-scoped cookie. Refresh tokens rotate on every use; replaying an old one revokes every session for that user and is audited. |
 | Authorization | Role checks on every endpoint plus ownership checks (members can only touch their own subscriptions, invoices, metrics). Admins cannot mint Super Admins or other Admins. |
-| Payments | `PAYMENT_MODE=LIVE` refuses the simulated Stripe/M-Pesa gateways; members can never self-charge through the staff-only cash gateway. |
-| Webhooks | Stripe HMAC signatures (5-min replay window); M-Pesa callbacks require a secret URL token (`MPESA_CALLBACK_TOKEN`) and optional IP allowlist; failures are recorded and retried. |
+| Payments | Cash (staff only) and M-Pesa only. A membership is activated only after Safaricom's STK Query confirms the payment, under a row lock (exactly once). Duplicate prompts within 90s are refused; M-Pesa codes can't be reused. |
+| M-Pesa callbacks | Optional. Require a secret URL token (`MPESA_CALLBACK_TOKEN`) and optional IP allowlist; a callback can never activate a membership by itself (always re-confirmed with Daraja). |
 | Check-in | Expired/frozen/unpaid members are refused; admins may override with a mandatory, audited reason. Duplicate scans within 10 minutes are rejected. |
 | Hardening | Strict CSP and security headers, rate limiting that ignores spoofed `X-Forwarded-For`, 1 MB body limit, generic error messages, no password hashes in JSON, H2 console only in `dev`. |
-| Startup guard | Outside `dev`, the API refuses to boot with the default JWT secret, wildcard CORS, insecure cookies, or simulated payments. |
+| Startup guard | Outside `dev`, the API refuses to boot with the default JWT secret, wildcard CORS, insecure cookies, or a public M-Pesa callback without a strong token. |
 
 ### Verification
 
@@ -119,6 +131,8 @@ it and then enable the HSTS header in `frontend/nginx.conf`.
 | `DB_PASSWORD` | PostgreSQL password. |
 | `SMTP_*`, `MAIL_FROM` | Transactional email (password reset, invitations, payment notices). |
 | `TRUSTED_PROXIES` | IPs/CIDRs allowed to set `X-Forwarded-For` (default: Docker network). |
-| `MPESA_CALLBACK_TOKEN` | Secret appended to the Daraja `CallBackURL` as `?token=`. |
+| `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_PASSKEY` | Daraja credentials. Leave empty for cash-only. |
+| `MPESA_ENVIRONMENT` | `sandbox` or `production`. |
+| `MPESA_CALLBACK_URL`, `MPESA_CALLBACK_TOKEN` | Optional public callback; payments are confirmed by polling either way. |
 | `VITE_CURRENCY` | Display currency for prices, e.g. `KES`. |
 | `SCHEDULING_ENABLED` | Set `false` on extra API replicas so billing jobs run once. |

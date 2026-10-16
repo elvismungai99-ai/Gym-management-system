@@ -1,9 +1,11 @@
 export type Role = 'ROLE_SUPER_ADMIN' | 'ROLE_ADMIN' | 'ROLE_TRAINER' | 'ROLE_MEMBER';
 export type UserStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
 export type SubscriptionStatus = 'ACTIVE' | 'FROZEN' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED' | 'EXPIRING_SOON' | 'PENDING' | 'NOT_STARTED' | 'NO_PLAN';
-export type PaymentMethod = 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'STRIPE' | 'MPESA';
+/** New payments are CASH or MPESA; other values only appear on historical records. */
+export type PaymentMethod = 'CASH' | 'MPESA' | 'CARD' | 'BANK_TRANSFER' | 'STRIPE';
 export type InvoiceStatus = 'PAID' | 'PENDING' | 'PAST_DUE' | 'VOID' | 'REFUNDED';
-export type DunningStatus = 'SCHEDULED' | 'PROCESSING' | 'SUCCESSFUL' | 'FAILED' | 'EXHAUSTED';
+export type MpesaPaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'CANCELLED' | 'TIMEOUT' | 'EXPIRED';
+export type MpesaPaymentPurpose = 'MEMBERSHIP' | 'UPGRADE';
 export type MuscleGroup = 'CHEST' | 'BACK' | 'LEGS' | 'SHOULDERS' | 'ARMS' | 'CORE' | 'CARDIO';
 export type InvitationStatus = 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
 
@@ -322,28 +324,32 @@ export interface ProrationPreviewResponse {
   netChargeToday: number;
 }
 
-export interface HostedCheckoutResponse {
-  sessionId: string;
-  checkoutUrl: string;
-  gateway: string;
+export interface PaymentOptions {
+  cash: boolean;
+  /** True once Daraja credentials are configured on the server. */
+  mpesa: boolean;
+  mpesaEnvironment?: 'sandbox' | 'production' | null;
   currency: string;
-  amount: number;
-  expiresAt: string;
-  instructions?: string;
 }
 
-export interface DunningAttemptResponse {
-  id: string;
-  subscriptionId: string;
+export interface MpesaPaymentStatusResponse {
+  /** Null when an upgrade needed no payment and was applied immediately. */
+  id: string | null;
+  status: MpesaPaymentStatus;
+  purpose: MpesaPaymentPurpose;
+  memberProfileId: string;
   memberName: string;
-  memberEmail: string;
-  planName: string;
-  attemptNumber: number;
-  maxAttempts: number;
-  attemptDate: string;
-  nextRetryDate?: string;
-  status: DunningStatus;
-  failureReason?: string;
+  memberCode: string;
+  planName?: string;
+  amount: number;
+  /** Masked, e.g. 2547****5678 */
+  phone?: string;
+  mpesaReceipt?: string;
+  message: string;
+  resultCode?: number;
+  invoiceNumber?: string;
+  createdAt?: string;
+  completedAt?: string;
 }
 
 export interface WebhookEventResponse {
