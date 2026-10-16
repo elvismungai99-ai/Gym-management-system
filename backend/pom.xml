@@ -17,6 +17,9 @@
 	<properties>
 		<java.version>21</java.version>
 		<jjwt.version>0.12.5</jjwt.version>
+		<!-- Newer than Spring Boot 3.3's default (1.18.34): required by current IDE compilers
+		     (VS Code / Eclipse JDT), which otherwise emit broken classes for Lombok constructors -->
+		<lombok.version>1.18.42</lombok.version>
 	</properties>
 
 	<dependencies>
