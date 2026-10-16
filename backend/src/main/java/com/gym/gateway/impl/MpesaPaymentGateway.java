@@ -3,16 +3,22 @@ package com.gym.gateway.impl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gym.gateway.PaymentGateway;
+import com.gym.gateway.WebhookHeaders;
 import com.gym.gateway.dto.PaymentGatewayDTOs.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Component
@@ -26,6 +32,12 @@ public class MpesaPaymentGateway implements PaymentGateway {
 
     @Value("${gym.payment.mpesa.security-credential:demo_mpesa_secret}")
     private String securityCredential;
+
+    @Value("${gym.payment.mpesa.callback-token:}")
+    private String callbackToken;
+
+    @Value("${gym.payment.mpesa.allowed-ips:}")
+    private String allowedIpsCsv;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -98,45 +110,85 @@ public class MpesaPaymentGateway implements PaymentGateway {
                 .build();
     }
 
+    /**
+     * Safaricom Daraja does not sign STK callbacks, so authenticity is established by:
+     *  1. a high-entropy secret token embedded in the registered CallBackURL, compared in
+     *     constant time, and
+     *  2. optionally, an allowlist of Safaricom callback source IPs.
+     * Callbacks without a CheckoutRequestID are rejected (no synthetic IDs, which would
+     * defeat idempotency).
+     */
     @Override
     public WebhookValidationResult validateWebhook(String rawPayload, Map<String, String> headers) {
-        String signature = headers.entrySet().stream()
-                .filter(e -> "x-mpesa-signature".equalsIgnoreCase(e.getKey()) || "authorization".equalsIgnoreCase(e.getKey()))
-                .map(Map.Entry::getValue)
-                .findFirst()
-                .orElse(null);
+        if (callbackToken == null || callbackToken.isBlank()) {
+            return invalid("M-Pesa callback token is not configured");
+        }
 
-        // Parse Daraja STK Callback payload
+        String presentedToken = header(headers, WebhookHeaders.CALLBACK_TOKEN);
+        if (presentedToken == null || !MessageDigest.isEqual(
+                presentedToken.getBytes(StandardCharsets.UTF_8), callbackToken.getBytes(StandardCharsets.UTF_8))) {
+            return invalid("Invalid M-Pesa callback token");
+        }
+
+        Set<String> allowedIps = parseAllowedIps();
+        if (!allowedIps.isEmpty()) {
+            String sourceIp = header(headers, WebhookHeaders.CLIENT_IP);
+            if (sourceIp == null || !allowedIps.contains(sourceIp)) {
+                return invalid("M-Pesa callback from non-allowlisted IP " + sourceIp);
+            }
+        }
+
         try {
-            JsonNode root = objectMapper.readTree(rawPayload);
-            JsonNode body = root.path("Body").path("stkCallback");
-
-            String checkoutRequestId = body.path("CheckoutRequestID").asText();
-            int resultCode = body.path("ResultCode").asInt(-1);
-            String resultDesc = body.path("ResultDesc").asText("Unknown M-Pesa response");
-
-            if (checkoutRequestId == null || checkoutRequestId.isEmpty()) {
-                // If it's a generic JSON test event
-                checkoutRequestId = root.path("id").asText("mpesa_evt_" + UUID.randomUUID());
+            JsonNode body = objectMapper.readTree(rawPayload).path("Body").path("stkCallback");
+            String checkoutRequestId = body.path("CheckoutRequestID").asText("");
+            if (checkoutRequestId.isBlank()) {
+                return invalid("M-Pesa callback is missing CheckoutRequestID");
             }
 
+            int resultCode = body.path("ResultCode").asInt(-1);
+            String resultDesc = body.path("ResultDesc").asText("Unknown M-Pesa response");
             boolean isSuccess = (resultCode == 0);
-            String eventType = isSuccess ? "mpesa.stk_callback.success" : "mpesa.stk_callback.failed";
 
             return WebhookValidationResult.builder()
                     .valid(true)
                     .eventId(checkoutRequestId)
-                    .eventType(eventType)
+                    .eventType(isSuccess ? "mpesa.stk_callback.success" : "mpesa.stk_callback.failed")
                     .resourceId(checkoutRequestId)
                     .payload(rawPayload)
                     .errorMessage(isSuccess ? null : resultDesc)
                     .build();
         } catch (Exception e) {
-            return WebhookValidationResult.builder()
-                    .valid(false)
-                    .errorMessage("Failed to parse M-Pesa callback JSON: " + e.getMessage())
-                    .build();
+            return invalid("Malformed M-Pesa callback payload");
         }
+    }
+
+    @Override
+    public boolean isSimulated() {
+        // STK push / charge calls are simulated until the Daraja HTTP client is integrated
+        return true;
+    }
+
+    private Set<String> parseAllowedIps() {
+        if (allowedIpsCsv == null || allowedIpsCsv.isBlank()) {
+            return Set.of();
+        }
+        return Arrays.stream(allowedIpsCsv.split(","))
+                .map(String::trim)
+                .filter(ip -> !ip.isEmpty())
+                .collect(Collectors.toSet());
+    }
+
+    private static String header(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        return headers.entrySet().stream()
+                .filter(e -> name.equalsIgnoreCase(e.getKey()))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static WebhookValidationResult invalid(String reason) {
+        return WebhookValidationResult.builder().valid(false).errorMessage(reason).build();
     }
 
     private String normalizePhoneNumber(String phone) {

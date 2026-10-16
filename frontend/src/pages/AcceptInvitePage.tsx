@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { authApi } from '../api/client';
-import { useAuth } from '../context/AuthContext';
+import { authApi, getErrorMessage } from '../api/client';
+import { homePathFor, useAuth } from '../context/AuthContext';
 import { InvitationDetailsResponse } from '../types';
 import { Dumbbell, ShieldCheck, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
 
@@ -40,7 +40,7 @@ export const AcceptInvitePage: React.FC = () => {
         setInvitation(res);
       }
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to validate invitation token.');
+      setError(getErrorMessage(err, 'Failed to validate invitation token.'));
     } finally {
       setIsValidating(false);
     }
@@ -76,15 +76,9 @@ export const AcceptInvitePage: React.FC = () => {
 
       setSession(authRes);
       setSuccess(true);
-      setTimeout(() => {
-        if (authRes.user.role === 'ROLE_MEMBER') {
-          navigate('/member');
-        } else {
-          navigate('/check-in');
-        }
-      }, 1500);
+      setTimeout(() => navigate(homePathFor(authRes.user.role), { replace: true }), 1500);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to accept invitation. Please try again.');
+      setError(getErrorMessage(err, 'Failed to accept invitation. Please try again.'));
     } finally {
       setIsSubmitting(false);
     }

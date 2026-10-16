@@ -34,6 +34,7 @@ public class DunningService {
     private final PaymentGatewayRegistry gatewayRegistry;
     private final EmailService emailService;
     private final AuditService auditService;
+    private final InvoiceNumberGenerator invoiceNumberGenerator;
 
     @Transactional
     public DunningAttempt initiateDunning(MemberSubscription subscription, Invoice invoice, String failureReason) {
@@ -65,7 +66,7 @@ public class DunningService {
         String memberName = subscription.getMemberProfile().getUser().getFullName();
         String planName = subscription.getPlan().getName();
 
-        emailService.sendPasswordResetEmail(memberEmail, "N/A"); // Log communication
+        emailService.sendPaymentFailedNotice(memberEmail, memberName, planName, nextRetry);
         log.warn("Initiated dunning for member {} on plan {}: reason='{}', next retry={}",
                 memberEmail, planName, failureReason, nextRetry);
 
@@ -93,7 +94,7 @@ public class DunningService {
     @Transactional
     public DunningAttempt manualRetry(UUID attemptId, String staffEmail) {
         DunningAttempt attempt = dunningAttemptRepository.findById(attemptId)
-                .orElseThrow(() -> new IllegalArgumentException("Dunning attempt not found: " + attemptId));
+                .orElseThrow(() -> new com.gym.exception.ResourceNotFoundException("Dunning attempt not found"));
 
         return executeRetry(attempt, staffEmail != null ? staffEmail : "ADMIN");
     }
@@ -140,7 +141,7 @@ public class DunningService {
                     .subscription(sub)
                     .amount(result.getAmount())
                     .paymentMethod(PaymentMethod.CARD)
-                    .invoiceNumber(invoice != null ? invoice.getInvoiceNumber() : "INV-" + System.currentTimeMillis())
+                    .invoiceNumber(invoice != null ? invoice.getInvoiceNumber() : invoiceNumberGenerator.next())
                     .gateway("STRIPE")
                     .transactionId(result.getTransactionId())
                     .status("COMPLETED")
@@ -187,6 +188,19 @@ public class DunningService {
     @Transactional(readOnly = true)
     public List<DunningAttempt> getActiveDunningList() {
         return dunningAttemptRepository.findAllByOrderByCreatedAtDesc();
+    }
+
+    /** DTO view for the admin UI: never serialises entities (which reach the User row). */
+    @Transactional(readOnly = true)
+    public List<com.gym.dto.BillingDTOs.DunningAttemptResponse> getActiveDunningResponses() {
+        return dunningAttemptRepository.findAllByOrderByCreatedAtDesc().stream()
+                .map(com.gym.dto.BillingDTOs.DunningAttemptResponse::from)
+                .toList();
+    }
+
+    @Transactional
+    public com.gym.dto.BillingDTOs.DunningAttemptResponse manualRetryAsResponse(UUID attemptId, String staffEmail) {
+        return com.gym.dto.BillingDTOs.DunningAttemptResponse.from(manualRetry(attemptId, staffEmail));
     }
 
     @Transactional(readOnly = true)

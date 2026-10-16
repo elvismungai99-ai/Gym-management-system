@@ -1,6 +1,7 @@
 package com.gym.dto;
 
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.*;
 
 import java.time.LocalDate;
@@ -16,7 +17,20 @@ public class CheckInDTOs {
     public static class CheckInRequest {
         @NotNull(message = "Member profile ID is required")
         private UUID memberProfileId;
+
+        @Size(max = 500, message = "Notes must be 500 characters or fewer")
         private String notes;
+
+        /** Manager override for members whose membership does not currently grant entry. */
+        private Boolean override;
+
+        @Size(max = 255, message = "Override reason must be 255 characters or fewer")
+        private String overrideReason;
+
+        public CheckInRequest(UUID memberProfileId, String notes) {
+            this.memberProfileId = memberProfileId;
+            this.notes = notes;
+        }
     }
 
     @Getter
@@ -33,6 +47,9 @@ public class CheckInDTOs {
         private LocalDateTime checkInTime;
         private String checkedInBy;
         private String notes;
+        private boolean accessOverride;
+        private String overrideReason;
+        private String subscriptionStatus;
     }
 
     @Getter
@@ -48,11 +65,13 @@ public class CheckInDTOs {
         private String phone;
         private String email;
         private String avatarUrl;
-        private String subscriptionStatus; // ACTIVE, EXPIRING_SOON, EXPIRED, NO_PLAN
+        private String subscriptionStatus; // ACTIVE, EXPIRING_SOON, EXPIRED, FROZEN, PAST_DUE, CANCELLED, NOT_STARTED, NO_PLAN
         private String planName;
         private LocalDate planEndDate;
         private Long daysRemaining;
         private String assignedTrainerName;
         private LocalDateTime lastCheckIn;
+        /** Whether the member may enter without a manager override. */
+        private boolean accessGranted;
     }
 }

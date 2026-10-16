@@ -2,6 +2,7 @@ package com.gym.config;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayDeque;
@@ -89,6 +90,10 @@ public class RateLimiterService {
         }
     }
 
+    /**
+     * Periodically evicts idle buckets so the limiter's memory stays bounded.
+     */
+    @Scheduled(fixedDelayString = "${app.rate-limiting.cleanup-interval-ms:300000}")
     public void cleanupStaleBuckets() {
         long now = System.currentTimeMillis();
         cleanupMap(authBuckets, now - (authWindowSeconds * 1000L * 2));

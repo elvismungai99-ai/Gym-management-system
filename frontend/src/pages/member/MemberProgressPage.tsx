@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { monitoringApi, workoutApi, memberApi, billingApi } from '../../api/client';
+import { monitoringApi, workoutApi, memberApi, billingApi, getErrorMessage } from '../../api/client';
+import { useToast } from '../../components/ui/Toast';
 import {
   BodyMetric,
   WorkoutRoutine,
@@ -44,6 +45,7 @@ import {
 
 export const MemberProgressPage: React.FC = () => {
   const { user } = useAuth();
+  const toast = useToast();
   const [activeTab, setActiveTab] = useState<'fitness' | 'billing'>('fitness');
 
   // Fitness State
@@ -53,9 +55,9 @@ export const MemberProgressPage: React.FC = () => {
   const [isLogModalOpen, setIsLogModalOpen] = useState(false);
 
   // New Metric Form State
-  const [weightKg, setWeightKg] = useState('68.0');
-  const [bodyFat, setBodyFat] = useState('22.8');
-  const [waistCm, setWaistCm] = useState('73.0');
+  const [weightKg, setWeightKg] = useState('');
+  const [bodyFat, setBodyFat] = useState('');
+  const [waistCm, setWaistCm] = useState('');
   const [metricNotes, setMetricNotes] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -65,7 +67,7 @@ export const MemberProgressPage: React.FC = () => {
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
   const [checkoutGateway, setCheckoutGateway] = useState<'STRIPE' | 'MPESA'>('STRIPE');
-  const [mpesaPhone, setMpesaPhone] = useState('254712345678');
+  const [mpesaPhone, setMpesaPhone] = useState(user?.phone ?? '');
   const [isCheckoutLoading, setIsCheckoutLoading] = useState(false);
   const [checkoutResult, setCheckoutResult] = useState<string | null>(null);
 
@@ -91,22 +93,27 @@ export const MemberProgressPage: React.FC = () => {
   }, [user]);
 
   const loadMemberData = async () => {
+    // Members only ever load their OWN profile (the staff-only member list is never used here)
+    if (!user?.memberProfileId) return;
     try {
-      const allMembers = await memberApi.getAllList();
-      const currentMember =
-        allMembers.find((m: any) => m.userId === user?.id) || allMembers[0];
+      const currentMember = await memberApi.getById(user.memberProfileId);
+      setMemberProfile(currentMember);
+      const [metricData, routineData] = await Promise.all([
+        monitoringApi.getBodyMetrics(currentMember.memberProfileId),
+        workoutApi.getRoutines(currentMember.memberProfileId),
+      ]);
+      setMetrics(metricData);
+      setRoutines(routineData);
 
-      if (currentMember) {
-        setMemberProfile(currentMember);
-        const [metricData, routineData] = await Promise.all([
-          monitoringApi.getBodyMetrics(currentMember.memberProfileId),
-          workoutApi.getRoutines(currentMember.memberProfileId),
-        ]);
-        setMetrics(metricData);
-        setRoutines(routineData);
+      // Pre-fill the logger with the member's latest measurements instead of sample values
+      const latest = metricData[metricData.length - 1];
+      if (latest) {
+        if (latest.weightKg != null) setWeightKg(String(latest.weightKg));
+        if (latest.bodyFatPercentage != null) setBodyFat(String(latest.bodyFatPercentage));
+        if (latest.waistCm != null) setWaistCm(String(latest.waistCm));
       }
     } catch (err) {
-      console.error('Failed to load member monitoring data', err);
+      toast.error('Could not load your progress', getErrorMessage(err));
     }
   };
 
@@ -124,7 +131,7 @@ export const MemberProgressPage: React.FC = () => {
         setSelectedPlanId(availablePlans[0].id);
       }
     } catch (err) {
-      console.error('Failed to load member billing data', err);
+      toast.error('Could not load your membership details', getErrorMessage(err));
     }
   };
 
@@ -147,7 +154,7 @@ export const MemberProgressPage: React.FC = () => {
       loadMemberData();
       setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
-      console.error('Failed to record metric', err);
+      toast.error('Failed to record metric', getErrorMessage(err));
     }
   };
 
@@ -157,7 +164,7 @@ export const MemberProgressPage: React.FC = () => {
       setFeedback(`Downloaded official PDF for Invoice ${invoiceNumber}`);
       setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
-      console.error('Failed to download invoice PDF', err);
+      toast.error('Failed to download invoice PDF', getErrorMessage(err));
     }
   };
 
@@ -180,9 +187,8 @@ export const MemberProgressPage: React.FC = () => {
       }
       loadBillingData();
     } catch (err: any) {
-      console.error('Checkout failed', err);
-      setFeedback(err.response?.data?.message || 'Failed to initiate secure checkout session.');
-      setTimeout(() => setFeedback(null), 3500);
+      toast.error('Checkout failed', getErrorMessage(err));
+      setFeedback(null);
     } finally {
       setIsCheckoutLoading(false);
     }
@@ -204,7 +210,7 @@ export const MemberProgressPage: React.FC = () => {
       setTimeout(() => setFeedback(null), 3500);
       loadBillingData();
     } catch (err: any) {
-      console.error('Failed to freeze pass', err);
+      toast.error('Failed to freeze pass', getErrorMessage(err));
     }
   };
 
@@ -216,7 +222,7 @@ export const MemberProgressPage: React.FC = () => {
       setTimeout(() => setFeedback(null), 3500);
       loadBillingData();
     } catch (err: any) {
-      console.error('Failed to unfreeze pass', err);
+      toast.error('Failed to unfreeze pass', getErrorMessage(err));
     }
   };
 
@@ -233,7 +239,7 @@ export const MemberProgressPage: React.FC = () => {
       setTimeout(() => setFeedback(null), 3500);
       loadBillingData();
     } catch (err: any) {
-      console.error('Failed to cancel pass', err);
+      toast.error('Failed to cancel pass', getErrorMessage(err));
     }
   };
 
@@ -248,7 +254,7 @@ export const MemberProgressPage: React.FC = () => {
         const prev = await billingApi.previewProration(activeSubscription.id, target.id);
         setProrationPreview(prev);
       } catch (err) {
-        console.error('Failed to preview proration', err);
+        toast.error('Failed to preview proration', getErrorMessage(err));
       } finally {
         setIsProrationLoading(false);
       }
@@ -263,7 +269,7 @@ export const MemberProgressPage: React.FC = () => {
       const prev = await billingApi.previewProration(activeSubscription.id, newPlanId);
       setProrationPreview(prev);
     } catch (err) {
-      console.error('Failed to preview proration', err);
+      toast.error('Failed to preview proration', getErrorMessage(err));
     } finally {
       setIsProrationLoading(false);
     }
@@ -281,7 +287,7 @@ export const MemberProgressPage: React.FC = () => {
       setTimeout(() => setFeedback(null), 3500);
       loadBillingData();
     } catch (err: any) {
-      console.error('Failed to apply upgrade', err);
+      toast.error('Failed to apply upgrade', getErrorMessage(err));
     }
   };
 
@@ -803,7 +809,7 @@ export const MemberProgressPage: React.FC = () => {
 
       {/* Log Measurement Modal */}
       {isLogModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+        <div className="fixed inset-0 !mt-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <h3 className="text-lg font-bold text-white mb-1">Record Body Metric</h3>
             <p className="text-xs text-slate-400 mb-4">Log today's weigh-in and body measurements</p>
@@ -876,7 +882,7 @@ export const MemberProgressPage: React.FC = () => {
 
       {/* FREEZE MODAL */}
       {isFreezeModalOpen && activeSubscription && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <div className="flex items-center space-x-2 text-sky-400 mb-3">
               <PauseCircle className="w-5 h-5" />
@@ -933,7 +939,7 @@ export const MemberProgressPage: React.FC = () => {
 
       {/* UPGRADE MODAL */}
       {isUpgradeModalOpen && activeSubscription && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <div className="flex items-center space-x-2 text-purple-400 mb-3">
               <TrendingUp className="w-5 h-5" />
@@ -1001,7 +1007,7 @@ export const MemberProgressPage: React.FC = () => {
 
       {/* CANCEL MODAL */}
       {isCancelModalOpen && activeSubscription && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <div className="flex items-center space-x-2 text-red-400 mb-3">
               <XCircle className="w-5 h-5" />

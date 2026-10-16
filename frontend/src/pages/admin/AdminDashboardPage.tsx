@@ -1,5 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { dashboardApi, billingApi, memberApi, staffApi, auditApi, webhookApi } from '../../api/client';
+import { dashboardApi, billingApi, memberApi, staffApi, auditApi, webhookApi, getErrorMessage } from '../../api/client';
+import { useToast } from '../../components/ui/Toast';
+import { useConfirm } from '../../components/ui/ConfirmDialog';
 import {
   DashboardStats,
   MembershipPlan,
@@ -18,6 +20,7 @@ import {
   PaymentMethod,
 } from '../../types';
 import { StatusBadge } from '../../components/Badge';
+import { Avatar } from '../../components/ui/Avatar';
 import { useAuth } from '../../context/AuthContext';
 import {
   Users,
@@ -51,6 +54,8 @@ import {
 
 export const AdminDashboardPage: React.FC = () => {
   const { user } = useAuth();
+  const toast = useToast();
+  const confirm = useConfirm();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [activeTab, setActiveTab] = useState<'members' | 'staff' | 'plans' | 'payments' | 'audit'>('members');
@@ -167,7 +172,7 @@ export const AdminDashboardPage: React.FC = () => {
       const statsData = await dashboardApi.getStats();
       setStats(statsData);
     } catch (err) {
-      console.error('Failed to load stats', err);
+      toast.error('Failed to load stats', getErrorMessage(err));
     }
   };
 
@@ -176,7 +181,7 @@ export const AdminDashboardPage: React.FC = () => {
       const plansData = await billingApi.getPlans();
       setPlans(plansData);
     } catch (err) {
-      console.error('Failed to load plans', err);
+      toast.error('Failed to load plans', getErrorMessage(err));
     }
   };
 
@@ -192,7 +197,7 @@ export const AdminDashboardPage: React.FC = () => {
       setMemberTotalPages(paged.totalPages);
       setMemberTotalElements(paged.totalElements);
     } catch (err) {
-      console.error('Failed to load members', err);
+      toast.error('Failed to load members', getErrorMessage(err));
     }
   };
 
@@ -207,7 +212,7 @@ export const AdminDashboardPage: React.FC = () => {
       setPaymentTotalPages(paged.totalPages);
       setPaymentTotalElements(paged.totalElements);
     } catch (err) {
-      console.error('Failed to load payments', err);
+      toast.error('Failed to load payments', getErrorMessage(err));
     }
   };
 
@@ -222,7 +227,7 @@ export const AdminDashboardPage: React.FC = () => {
       setInvoiceTotalPages(paged.totalPages);
       setInvoiceTotalElements(paged.totalElements);
     } catch (err) {
-      console.error('Failed to load invoices', err);
+      toast.error('Failed to load invoices', getErrorMessage(err));
     }
   };
 
@@ -236,7 +241,7 @@ export const AdminDashboardPage: React.FC = () => {
       setSubTotalPages(paged.totalPages);
       setSubTotalElements(paged.totalElements);
     } catch (err) {
-      console.error('Failed to load subscriptions', err);
+      toast.error('Failed to load subscriptions', getErrorMessage(err));
     }
   };
 
@@ -245,7 +250,7 @@ export const AdminDashboardPage: React.FC = () => {
       const data = await billingApi.getDunningAttempts();
       setDunningList(data);
     } catch (err) {
-      console.error('Failed to load dunning attempts', err);
+      toast.error('Failed to load dunning attempts', getErrorMessage(err));
     }
   };
 
@@ -258,7 +263,7 @@ export const AdminDashboardPage: React.FC = () => {
       setWebhookLogs(paged.content);
       setWebhookTotalPages(paged.totalPages);
     } catch (err) {
-      console.error('Failed to load webhooks', err);
+      toast.error('Failed to load webhooks', getErrorMessage(err));
     }
   };
 
@@ -294,7 +299,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to freeze subscription.');
+      setActionError(getErrorMessage(err, 'Failed to freeze subscription.'));
     }
   };
 
@@ -305,7 +310,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to unfreeze subscription.');
+      setActionError(getErrorMessage(err, 'Failed to unfreeze subscription.'));
     }
   };
 
@@ -329,7 +334,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to cancel subscription.');
+      setActionError(getErrorMessage(err, 'Failed to cancel subscription.'));
     }
   };
 
@@ -350,7 +355,7 @@ export const AdminDashboardPage: React.FC = () => {
       const prev = await billingApi.previewProration(subId, newPlanId);
       setProrationPreview(prev);
     } catch (err) {
-      console.error('Failed to preview proration', err);
+      toast.error('Failed to preview proration', getErrorMessage(err));
     } finally {
       setIsProrationLoading(false);
     }
@@ -369,7 +374,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadInvoices();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to execute plan upgrade.');
+      setActionError(getErrorMessage(err, 'Failed to execute plan upgrade.'));
     }
   };
 
@@ -381,7 +386,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadSubscriptions();
       loadInvoices();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to retry dunning attempt.');
+      setActionError(getErrorMessage(err, 'Failed to retry dunning attempt.'));
     }
   };
 
@@ -415,7 +420,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to record payment.');
+      setActionError(getErrorMessage(err, 'Failed to record payment.'));
     }
   };
 
@@ -428,7 +433,7 @@ export const AdminDashboardPage: React.FC = () => {
       setStaffList(staffData);
       setInvitations(invitesData);
     } catch (err) {
-      console.error('Failed to load staff data', err);
+      toast.error('Failed to load staff data', getErrorMessage(err));
     }
   };
 
@@ -443,7 +448,7 @@ export const AdminDashboardPage: React.FC = () => {
       setAuditTotalPages(paged.totalPages);
       setAuditTotalElements(paged.totalElements);
     } catch (err) {
-      console.error('Failed to load audit logs', err);
+      toast.error('Failed to load audit logs', getErrorMessage(err));
     }
   };
 
@@ -490,18 +495,23 @@ export const AdminDashboardPage: React.FC = () => {
       setActionMessage(`Invitation sent to ${invite.email} for role ${invite.role.replace('ROLE_', '')}`);
       loadStaff();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to dispatch staff invitation.');
+      setActionError(getErrorMessage(err, 'Failed to dispatch staff invitation.'));
     }
   };
 
   const handleRevokeInvitation = async (id: string) => {
-    if (!window.confirm('Are you sure you want to revoke this invitation?')) return;
+    const ok = await confirm({
+      title: 'Revoke invitation?',
+      message: 'The invitation link will stop working immediately. You can send a new invitation later.',
+      confirmLabel: 'Revoke',
+    });
+    if (!ok) return;
     try {
       await staffApi.revokeInvitation(id);
       setActionMessage('Invitation revoked.');
       loadStaff();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to revoke invitation.');
+      setActionError(getErrorMessage(err, 'Failed to revoke invitation.'));
     }
   };
 
@@ -511,7 +521,7 @@ export const AdminDashboardPage: React.FC = () => {
       setActionMessage('Invitation refreshed and resent.');
       loadStaff();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to resend invitation.');
+      setActionError(getErrorMessage(err, 'Failed to resend invitation.'));
     }
   };
 
@@ -521,7 +531,7 @@ export const AdminDashboardPage: React.FC = () => {
       setActionMessage('Staff role successfully updated.');
       loadStaff();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to update staff role.');
+      setActionError(getErrorMessage(err, 'Failed to update staff role.'));
     }
   };
 
@@ -532,7 +542,7 @@ export const AdminDashboardPage: React.FC = () => {
       setActionMessage(`Staff status updated to ${newStatus}.`);
       loadStaff();
     } catch (err: any) {
-      setActionError(err.response?.data?.message || 'Failed to update staff status.');
+      setActionError(getErrorMessage(err, 'Failed to update staff status.'));
     }
   };
 
@@ -558,7 +568,7 @@ export const AdminDashboardPage: React.FC = () => {
       loadPlans();
       loadDashboardStats();
     } catch (err) {
-      console.error('Failed to create plan', err);
+      toast.error('Failed to create plan', getErrorMessage(err));
     }
   };
 
@@ -757,11 +767,7 @@ export const AdminDashboardPage: React.FC = () => {
                     members.map((m) => (
                       <tr key={m.memberProfileId} className="hover:bg-slate-900/40 transition-colors">
                         <td className="p-4 flex items-center space-x-3">
-                          <img
-                            src={m.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100'}
-                            alt={m.fullName}
-                            className="w-9 h-9 rounded-xl object-cover border border-slate-700"
-                          />
+                          <Avatar name={m.fullName} src={m.avatarUrl} size="sm" />
                           <div>
                             <p className="font-bold text-white text-sm">{m.fullName}</p>
                             <p className="text-slate-500 text-[11px]">Joined {m.joinDate}</p>
@@ -1717,7 +1723,7 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* INVITE STAFF MODAL */}
       {isInviteModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <h3 className="text-lg font-bold text-white mb-1">Invite New Staff Member</h3>
             <p className="text-xs text-slate-400 mb-4">
@@ -1796,7 +1802,7 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* CREATE PLAN MODAL */}
       {isPlanModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <h3 className="text-lg font-bold text-white mb-4">Create Membership Tier</h3>
             <form onSubmit={handleCreatePlan} className="space-y-4">
@@ -1880,7 +1886,7 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* 1. FREEZE SUBSCRIPTION MODAL */}
       {isFreezeModalOpen && subToFreeze && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <div className="flex items-center space-x-2 text-sky-400 mb-3">
               <PauseCircle className="w-5 h-5" />
@@ -1938,7 +1944,7 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* 2. CANCEL SUBSCRIPTION MODAL */}
       {isCancelModalOpen && subToCancel && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <div className="flex items-center space-x-2 text-red-400 mb-3">
               <XCircle className="w-5 h-5" />
@@ -1999,7 +2005,7 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* 3. UPGRADE & PRORATION MODAL */}
       {isUpgradeModalOpen && subToUpgrade && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-lg p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <div className="flex items-center space-x-2 text-purple-400 mb-3">
               <TrendingUp className="w-5 h-5" />
@@ -2074,7 +2080,7 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* 4. RECORD COUNTER PAYMENT MODAL */}
       {isPaymentModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
             <div className="flex items-center space-x-2 text-emerald-400 mb-3">
               <CreditCard className="w-5 h-5" />
@@ -2180,7 +2186,7 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* 5. WEBHOOK PAYLOAD INSPECTOR MODAL */}
       {selectedWebhookPayload !== null && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-2xl p-6 rounded-3xl border border-slate-800 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white flex items-center space-x-2">

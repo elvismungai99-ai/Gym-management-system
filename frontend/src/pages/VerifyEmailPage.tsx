@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
-import { authApi } from '../api/client';
+import { authApi, getErrorMessage } from '../api/client';
 import { Dumbbell, CheckCircle2, AlertCircle } from 'lucide-react';
 
 export const VerifyEmailPage: React.FC = () => {
@@ -27,7 +27,7 @@ export const VerifyEmailPage: React.FC = () => {
       await authApi.verifyEmail(tok);
       setSuccess(true);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Verification token is invalid or has expired.');
+      setError(getErrorMessage(err, 'Verification token is invalid or has expired.'));
     } finally {
       setIsLoading(false);
     }

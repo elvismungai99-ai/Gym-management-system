@@ -1,5 +1,7 @@
 package com.gym.service;
 
+import com.gym.exception.BusinessRuleException;
+import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.WorkoutDTOs.*;
 import com.gym.entity.*;
 import com.gym.repository.ExerciseRepository;
@@ -47,7 +49,7 @@ public class WorkoutService {
     @Transactional
     public RoutineResponse createRoutine(CreateRoutineRequest request, String trainerEmail) {
         MemberProfile profile = memberProfileRepository.findById(request.getMemberProfileId())
-                .orElseThrow(() -> new RuntimeException("Member profile not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
 
         User trainer = null;
         if (trainerEmail != null) {
@@ -67,7 +69,7 @@ public class WorkoutService {
             int order = 1;
             for (RoutineItemDto itemDto : request.getItems()) {
                 Exercise exercise = exerciseRepository.findById(itemDto.getExerciseId())
-                        .orElseThrow(() -> new RuntimeException("Exercise not found"));
+                        .orElseThrow(() -> new ResourceNotFoundException("Exercise not found"));
 
                 WorkoutRoutineItem item = WorkoutRoutineItem.builder()
                         .exercise(exercise)

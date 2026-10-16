@@ -28,6 +28,10 @@ public class StripePaymentGateway implements PaymentGateway {
     @Value("${gym.payment.stripe.webhook-secret:whsec_demo_placeholder}")
     private String webhookSecret;
 
+    /** Only SIMULATION mode may accept the demo test signature. Unset means "not simulation". */
+    @Value("${gym.payment.mode:SIMULATION}")
+    private String paymentMode;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Override
@@ -155,9 +159,12 @@ public class StripePaymentGateway implements PaymentGateway {
 
         // Constant-time comparison to prevent timing attacks
         if (!MessageDigest.isEqual(v1Signature.getBytes(StandardCharsets.UTF_8), expectedSignature.getBytes(StandardCharsets.UTF_8))) {
-            // Note: If using mock demo webhook secret in development/test, allow simulated signature
-            boolean isDemoSecret = "whsec_demo_placeholder".equals(webhookSecret) && v1Signature.startsWith("test_sig_");
-            if (!isDemoSecret) {
+            // Demo signatures are honoured ONLY in SIMULATION mode with the placeholder secret,
+            // so a production deployment can never be tricked by a forged "test_sig_" header.
+            boolean isDemoSignature = "SIMULATION".equalsIgnoreCase(paymentMode)
+                    && "whsec_demo_placeholder".equals(webhookSecret)
+                    && v1Signature.startsWith("test_sig_");
+            if (!isDemoSignature) {
                 return WebhookValidationResult.builder()
                         .valid(false)
                         .errorMessage("Invalid Stripe-Signature cryptographic hash")
@@ -182,9 +189,15 @@ public class StripePaymentGateway implements PaymentGateway {
         } catch (Exception e) {
             return WebhookValidationResult.builder()
                     .valid(false)
-                    .errorMessage("Failed to parse Stripe webhook JSON: " + e.getMessage())
+                    .errorMessage("Malformed Stripe webhook payload")
                     .build();
         }
+    }
+
+    @Override
+    public boolean isSimulated() {
+        // Checkout/charge calls are simulated until the Stripe SDK client is integrated
+        return true;
     }
 
     public static String computeHmacSha256(String data, String key) {

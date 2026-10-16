@@ -1,5 +1,7 @@
 package com.gym.service;
 
+import com.gym.exception.BusinessRuleException;
+import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.BillingDTOs.*;
 import com.gym.dto.PagedResponse;
 import com.gym.entity.*;
@@ -40,6 +42,7 @@ public class BillingService {
     private final PdfInvoiceGenerator pdfInvoiceGenerator;
     private final AuditService auditService;
     private final SubscriptionLifecycleService lifecycleService;
+    private final InvoiceNumberGenerator invoiceNumberGenerator;
 
     public List<MembershipPlan> getAllPlans() {
         return planRepository.findByIsActiveTrue();
@@ -66,10 +69,10 @@ public class BillingService {
     @Transactional
     public PaymentResponse recordPayment(RecordPaymentRequest request, String staffEmail) {
         MemberProfile profile = memberProfileRepository.findById(request.getMemberProfileId())
-                .orElseThrow(() -> new RuntimeException("Member not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Member not found"));
 
         MembershipPlan plan = planRepository.findById(request.getPlanId())
-                .orElseThrow(() -> new RuntimeException("Membership plan not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Membership plan not found"));
 
         User staff = null;
         if (staffEmail != null) {
@@ -100,7 +103,7 @@ public class BillingService {
 
         MemberSubscription savedSub = subscriptionRepository.save(subscription);
 
-        String invoiceNumber = "INV-" + (System.currentTimeMillis() % 10000000);
+        String invoiceNumber = invoiceNumberGenerator.next();
 
         Payment payment = Payment.builder()
                 .memberProfile(profile)
@@ -160,7 +163,7 @@ public class BillingService {
                 .orElseThrow(() -> new IllegalArgumentException("Member profile not found for user: " + userEmail));
 
         MembershipPlan plan = planRepository.findById(request.getPlanId())
-                .orElseThrow(() -> new IllegalArgumentException("Plan not found: " + request.getPlanId()));
+                .orElseThrow(() -> new ResourceNotFoundException("Plan not found"));
 
         String gatewayId = request.getGateway() != null ? request.getGateway() : "STRIPE";
         PaymentGateway gateway = gatewayRegistry.getGateway(gatewayId);
@@ -198,10 +201,12 @@ public class BillingService {
                 .orElseThrow(() -> new IllegalArgumentException("Member profile not found for user: " + userEmail));
 
         MembershipPlan plan = planRepository.findById(request.getPlanId())
-                .orElseThrow(() -> new IllegalArgumentException("Plan not found: " + request.getPlanId()));
+                .orElseThrow(() -> new ResourceNotFoundException("Plan not found"));
 
         String gatewayId = request.getGateway() != null ? request.getGateway() : "STRIPE";
-        PaymentGateway gateway = gatewayRegistry.getGateway(gatewayId);
+        // Self-service: members can never "pay" through the staff-only counter gateway
+        PaymentGateway gateway = gatewayRegistry.getSelfServiceGateway(gatewayId);
+        gatewayId = gateway.getGatewayId();
 
         // 1. Save tokenized payment method (Zero raw card numbers stored)
         SavedPaymentMethod savedPm = SavedPaymentMethod.builder()
@@ -227,7 +232,7 @@ public class BillingService {
                 .build());
 
         if (!result.isSuccess()) {
-            throw new RuntimeException("Card charge failed: " + result.getErrorMessage());
+            throw new BusinessRuleException("PAYMENT_DECLINED", "Card charge failed: " + result.getErrorMessage());
         }
 
         // 3. Create active subscription
@@ -252,7 +257,7 @@ public class BillingService {
         MemberSubscription savedSub = subscriptionRepository.save(sub);
 
         // 4. Record Payment & Invoice
-        String invoiceNumber = "INV-" + (System.currentTimeMillis() % 10000000);
+        String invoiceNumber = invoiceNumberGenerator.next();
         Payment payment = Payment.builder()
                 .memberProfile(profile)
                 .subscription(savedSub)
@@ -356,7 +361,7 @@ public class BillingService {
     @Transactional(readOnly = true)
     public byte[] getInvoicePdf(UUID invoiceId) throws IOException {
         Invoice invoice = invoiceRepository.findById(invoiceId)
-                .orElseThrow(() -> new IllegalArgumentException("Invoice not found: " + invoiceId));
+                .orElseThrow(() -> new ResourceNotFoundException("Invoice not found"));
 
         return pdfInvoiceGenerator.generateInvoicePdf(invoice);
     }

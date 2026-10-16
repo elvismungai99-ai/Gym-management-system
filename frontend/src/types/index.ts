@@ -1,6 +1,6 @@
 export type Role = 'ROLE_SUPER_ADMIN' | 'ROLE_ADMIN' | 'ROLE_TRAINER' | 'ROLE_MEMBER';
 export type UserStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
-export type SubscriptionStatus = 'ACTIVE' | 'FROZEN' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED' | 'EXPIRING_SOON' | 'PENDING' | 'NO_PLAN';
+export type SubscriptionStatus = 'ACTIVE' | 'FROZEN' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED' | 'EXPIRING_SOON' | 'PENDING' | 'NOT_STARTED' | 'NO_PLAN';
 export type PaymentMethod = 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'STRIPE' | 'MPESA';
 export type InvoiceStatus = 'PAID' | 'PENDING' | 'PAST_DUE' | 'VOID' | 'REFUNDED';
 export type DunningStatus = 'SCHEDULED' | 'PROCESSING' | 'SUCCESSFUL' | 'FAILED' | 'EXHAUSTED';
@@ -95,14 +95,15 @@ export interface AuditLogResponse {
 
 export interface AuthResponse {
   token: string;
-  refreshToken: string;
+  /** Delivered as an HttpOnly cookie for browsers; never present in the JSON body. */
+  refreshToken?: string | null;
   expiresIn: number;
   user: User;
 }
 
 export interface RefreshTokenResponse {
   token: string;
-  refreshToken: string;
+  refreshToken?: string | null;
   expiresIn: number;
 }
 
@@ -112,6 +113,17 @@ export interface ApiErrorResponse {
   message: string;
   path: string;
   timestamp: string;
+  /** Machine-readable business error, e.g. CHECK_IN_DENIED, DUPLICATE_CHECK_IN, VALIDATION_FAILED. */
+  code?: string;
+  details?: Record<string, unknown>;
+}
+
+export interface CheckInDeniedDetails {
+  subscriptionStatus: SubscriptionStatus;
+  memberName: string;
+  memberCode: string;
+  planName?: string;
+  canOverride: boolean;
 }
 
 export interface MemberDetailResponse {
@@ -152,6 +164,8 @@ export interface MemberSearchResponse {
   daysRemaining: number;
   assignedTrainerName: string;
   lastCheckIn?: string;
+  /** True when the member may enter without a manager override. */
+  accessGranted: boolean;
 }
 
 export interface CheckInResponse {
@@ -163,6 +177,9 @@ export interface CheckInResponse {
   checkInTime: string;
   checkedInBy: string;
   notes?: string;
+  accessOverride?: boolean;
+  overrideReason?: string;
+  subscriptionStatus?: SubscriptionStatus;
 }
 
 export interface MembershipPlan {

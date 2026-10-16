@@ -1,355 +1,604 @@
-import React, { useState, useEffect } from 'react';
-import { checkInApi, billingApi } from '../../api/client';
-import { MemberSearchResponse, CheckInResponse, MembershipPlan } from '../../types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { checkInApi, billingApi, parseApiError, getErrorMessage } from '../../api/client';
+import { MemberSearchResponse, CheckInResponse, MembershipPlan, CheckInDeniedDetails } from '../../types';
 import { StatusBadge } from '../../components/Badge';
-import {
-  Search,
-  UserCheck,
-  CreditCard,
-  Calendar,
-  Clock,
-  CheckCircle2,
-  AlertTriangle,
-  User as UserIcon,
-} from 'lucide-react';
+import { Avatar } from '../../components/ui/Avatar';
+import { Modal } from '../../components/ui/Modal';
+import { Spinner } from '../../components/ui/Spinner';
+import { useToast } from '../../components/ui/Toast';
+import { useAuth } from '../../context/AuthContext';
+import { useDebouncedValue } from '../../hooks/useDebouncedValue';
+import { formatCurrency, formatTime } from '../../utils/format';
+import { Search, UserCheck, CreditCard, Clock, ShieldAlert, ShieldCheck, User as UserIcon, X } from 'lucide-react';
+
+type PaymentChoice = 'CASH' | 'CARD' | 'BANK_TRANSFER' | 'MPESA';
+
+const PAYMENT_CHOICES: { value: PaymentChoice; label: string }[] = [
+  { value: 'CASH', label: 'Cash' },
+  { value: 'MPESA', label: 'M-Pesa' },
+  { value: 'CARD', label: 'Card' },
+  { value: 'BANK_TRANSFER', label: 'Bank' },
+];
+
+interface DeniedState {
+  member: MemberSearchResponse;
+  message: string;
+  details: CheckInDeniedDetails;
+}
 
 export const FrontDeskCheckInPage: React.FC = () => {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<MemberSearchResponse[]>([]);
-  const [todayCheckIns, setTodayCheckIns] = useState<CheckInResponse[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const toast = useToast();
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole(['ROLE_SUPER_ADMIN', 'ROLE_ADMIN']);
 
-  // Quick Payment Modal State
-  const [selectedMember, setSelectedMember] = useState<MemberSearchResponse | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const debouncedQuery = useDebouncedValue(searchQuery, 250);
+  const [searchResults, setSearchResults] = useState<MemberSearchResponse[]>([]);
+  const [isSearching, setIsSearching] = useState(true);
+  /** Query the current results belong to; Enter-to-check-in only acts on fresh results. */
+  const [resultsFor, setResultsFor] = useState<string | null>(null);
+  const searchSeq = useRef(0);
+
+  const [todayCheckIns, setTodayCheckIns] = useState<CheckInResponse[]>([]);
+  const [checkingInId, setCheckingInId] = useState<string | null>(null);
+  const [recentlyAdmittedId, setRecentlyAdmittedId] = useState<string | null>(null);
+
+  // Denial / override flow
+  const [denied, setDenied] = useState<DeniedState | null>(null);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [isOverriding, setIsOverriding] = useState(false);
+
+  // Renewal flow
+  const [renewMember, setRenewMember] = useState<MemberSearchResponse | null>(null);
+  const [admitAfterRenewal, setAdmitAfterRenewal] = useState(false);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('CARD');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentChoice>('CASH');
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+
+  const loadTodayCheckIns = useCallback(async () => {
+    try {
+      setTodayCheckIns(await checkInApi.getToday());
+    } catch (err) {
+      toast.error("Couldn't load today's attendance", getErrorMessage(err));
+    }
+  }, [toast]);
+
+  const runSearch = useCallback(
+    async (query: string) => {
+      const seq = ++searchSeq.current;
+      setIsSearching(true);
+      try {
+        const results = await checkInApi.search(query);
+        // Ignore responses that arrive after a newer search was started
+        if (seq === searchSeq.current) {
+          setSearchResults(results);
+          setResultsFor(query);
+        }
+      } catch (err) {
+        if (seq === searchSeq.current) toast.error('Member search failed', getErrorMessage(err));
+      } finally {
+        if (seq === searchSeq.current) setIsSearching(false);
+      }
+    },
+    [toast]
+  );
 
   useEffect(() => {
     loadTodayCheckIns();
-    loadPlans();
-    handleSearch('');
+    if (isAdmin) {
+      billingApi
+        .getPlans()
+        .then((data) => {
+          setPlans(data);
+          if (data.length > 0) setSelectedPlanId(data[0].id);
+        })
+        .catch((err) => toast.error("Couldn't load membership plans", getErrorMessage(err)));
+    }
+  }, [isAdmin, loadTodayCheckIns, toast]);
+
+  useEffect(() => {
+    runSearch(debouncedQuery.trim());
+  }, [debouncedQuery, runSearch]);
+
+  // "/" focuses the search box from anywhere on the page (like most admin tools)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable;
+      if (e.key === '/' && !typing) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
   }, []);
 
-  const loadTodayCheckIns = async () => {
-    try {
-      const data = await checkInApi.getToday();
-      setTodayCheckIns(data);
-    } catch (err) {
-      console.error('Failed to load check-ins', err);
-    }
+  const refreshAfterChange = () => {
+    loadTodayCheckIns();
+    runSearch(searchQuery.trim());
   };
 
-  const loadPlans = async () => {
-    try {
-      const data = await billingApi.getPlans();
-      setPlans(data);
-      if (data.length > 0) setSelectedPlanId(data[0].id);
-    } catch (err) {
-      console.error('Failed to load plans', err);
-    }
-  };
-
-  const handleSearch = async (query: string) => {
-    setIsSearching(true);
-    try {
-      const results = await checkInApi.search(query);
-      setSearchResults(results);
-    } catch (err) {
-      console.error('Search failed', err);
-    } finally {
-      setIsSearching(false);
-    }
+  const admitted = (res: CheckInResponse) => {
+    setRecentlyAdmittedId(res.memberProfileId);
+    window.setTimeout(() => setRecentlyAdmittedId((id) => (id === res.memberProfileId ? null : id)), 4000);
+    toast.success(
+      res.accessOverride ? `${res.memberName} admitted (override)` : `${res.memberName} checked in`,
+      [res.memberCode, formatTime(res.checkInTime)].filter(Boolean).join(' · ')
+    );
+    refreshAfterChange();
   };
 
   const handleCheckIn = async (member: MemberSearchResponse) => {
+    if (checkingInId) return;
+    setCheckingInId(member.memberProfileId);
     try {
-      const res = await checkInApi.checkIn(member.memberProfileId);
-      setFeedbackMessage({
-        type: 'success',
-        text: `Checked in ${res.memberName} (${res.memberCode}) successfully!`,
-      });
-      loadTodayCheckIns();
-      // Refresh search results to update last check in timestamp
-      handleSearch(searchQuery);
-      setTimeout(() => setFeedbackMessage(null), 4000);
-    } catch (err: any) {
-      setFeedbackMessage({
-        type: 'error',
-        text: err.response?.data?.message || 'Check-in failed. Please verify member status.',
-      });
-      setTimeout(() => setFeedbackMessage(null), 4000);
+      admitted(await checkInApi.checkIn(member.memberProfileId));
+    } catch (err) {
+      const apiErr = parseApiError(err, 'Check-in failed. Please try again.');
+      if (apiErr.code === 'CHECK_IN_DENIED') {
+        setOverrideReason('');
+        setDenied({ member, message: apiErr.message, details: apiErr.details as unknown as CheckInDeniedDetails });
+      } else if (apiErr.code === 'DUPLICATE_CHECK_IN') {
+        toast.warning('Already checked in', apiErr.message);
+      } else {
+        toast.error('Check-in failed', apiErr.message);
+      }
+    } finally {
+      setCheckingInId(null);
     }
   };
 
+  const handleOverride = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!denied || overrideReason.trim().length < 3) return;
+    setIsOverriding(true);
+    try {
+      const res = await checkInApi.checkIn(denied.member.memberProfileId, {
+        override: true,
+        overrideReason: overrideReason.trim(),
+      });
+      setDenied(null);
+      admitted(res);
+    } catch (err) {
+      toast.error('Override failed', getErrorMessage(err));
+    } finally {
+      setIsOverriding(false);
+    }
+  };
+
+  const openRenewal = (member: MemberSearchResponse, admitAfter: boolean) => {
+    setDenied(null);
+    setAdmitAfterRenewal(admitAfter);
+    setPaymentMethod('CASH');
+    setRenewMember(member);
+  };
+
+  const chosenPlan = useMemo(() => plans.find((p) => p.id === selectedPlanId), [plans, selectedPlanId]);
+
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedMember || !selectedPlanId) return;
-
-    const chosenPlan = plans.find((p) => p.id === selectedPlanId);
-    if (!chosenPlan) return;
+    if (!renewMember || !chosenPlan) return;
 
     setIsProcessingPayment(true);
     try {
       await billingApi.recordPayment({
-        memberProfileId: selectedMember.memberProfileId,
-        planId: selectedPlanId,
+        memberProfileId: renewMember.memberProfileId,
+        planId: chosenPlan.id,
         amount: chosenPlan.price,
         paymentMethod,
         notes: 'Front desk renewal',
       });
-      setFeedbackMessage({
-        type: 'success',
-        text: `Payment recorded & subscription renewed for ${selectedMember.fullName}!`,
-      });
-      setSelectedMember(null);
-      handleSearch(searchQuery);
-      setTimeout(() => setFeedbackMessage(null), 4000);
-    } catch (err: any) {
-      setFeedbackMessage({
-        type: 'error',
-        text: err.response?.data?.message || 'Payment recording failed.',
-      });
+      toast.success('Payment recorded', `${renewMember.fullName} renewed on ${chosenPlan.name}`);
+      const member = renewMember;
+      setRenewMember(null);
+      if (admitAfterRenewal) {
+        await handleCheckIn(member);
+      } else {
+        refreshAfterChange();
+      }
+    } catch (err) {
+      toast.error('Payment could not be recorded', getErrorMessage(err));
     } finally {
       setIsProcessingPayment(false);
     }
   };
 
+  const onSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      setSearchQuery('');
+    } else if (
+      e.key === 'Enter' &&
+      !isSearching &&
+      resultsFor === searchQuery.trim() &&
+      searchResults.length === 1
+    ) {
+      e.preventDefault();
+      handleCheckIn(searchResults[0]);
+    }
+  };
+
+  const overrideCount = todayCheckIns.filter((c) => c.accessOverride).length;
+
   return (
-    <div className="space-y-8">
-      {/* Page Title & Stats */}
+    <div className="space-y-6 lg:space-y-8">
+      {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-extrabold text-white tracking-tight">Front-Desk Check-in</h1>
-          <p className="text-slate-400 text-sm mt-1">
-            Search members by name, phone, or code to verify subscription and log visits
-          </p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">Front-Desk Check-in</h1>
+          <p className="text-slate-400 text-sm mt-1">Find a member, confirm their membership, and log the visit.</p>
         </div>
-        <div className="flex items-center space-x-3 bg-slate-900/80 border border-slate-800 px-4 py-2.5 rounded-2xl">
-          <Clock className="w-5 h-5 text-blue-400" />
-          <div>
-            <p className="text-xs text-slate-400 font-medium">Today's Visits</p>
-            <p className="text-lg font-bold text-white leading-tight">{todayCheckIns.length} Checked In</p>
-          </div>
-        </div>
-      </div>
-
-      {/* Feedback Toast Notification */}
-      {feedbackMessage && (
-        <div
-          className={`p-4 rounded-2xl flex items-center space-x-3 text-sm font-semibold transition-all duration-300 ${
-            feedbackMessage.type === 'success'
-              ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300'
-              : 'bg-rose-500/15 border border-rose-500/30 text-rose-300'
-          }`}
-        >
-          {feedbackMessage.type === 'success' ? (
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0" />
-          ) : (
-            <AlertTriangle className="w-5 h-5 text-rose-400 flex-shrink-0" />
-          )}
-          <span>{feedbackMessage.text}</span>
-        </div>
-      )}
-
-      {/* Quick Search Bar */}
-      <div className="glass-panel p-4 rounded-2xl border border-slate-800/80 shadow-xl">
-        <div className="relative">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              handleSearch(e.target.value);
-            }}
-            placeholder="Type name, phone number, or member code (e.g. GYM-1001, Sarah)..."
-            className="w-full pl-12 pr-4 py-3.5 bg-slate-900/90 border border-slate-700/70 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-base font-medium"
-          />
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Search Results / Member Cards (2 Columns on large screens) */}
-        <div className="lg:col-span-2 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-white flex items-center space-x-2">
-              <span>Member Verification</span>
-              <span className="text-xs bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full font-normal">
-                {searchResults.length} found
-              </span>
-            </h2>
-          </div>
-
-          {isSearching ? (
-            <div className="p-12 text-center text-slate-500 text-sm">Searching member directory...</div>
-          ) : searchResults.length === 0 ? (
-            <div className="p-12 glass-panel rounded-2xl text-center border border-slate-800/80">
-              <UserIcon className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-              <p className="text-slate-300 font-semibold">No member matches found</p>
-              <p className="text-xs text-slate-500 mt-1">Try a different name or phone query</p>
+        <div className="flex items-center gap-3">
+          <div className="flex items-center space-x-3 bg-slate-900/80 border border-slate-800 px-4 py-2.5 rounded-2xl">
+            <Clock className="w-5 h-5 text-blue-400" aria-hidden />
+            <div>
+              <p className="text-xs text-slate-400 font-medium">Today's visits</p>
+              <p className="text-lg font-bold text-white leading-tight tabular-nums">{todayCheckIns.length}</p>
             </div>
-          ) : (
-            <div className="space-y-3">
-              {searchResults.map((member) => (
-                <div
-                  key={member.memberProfileId}
-                  className="glass-panel p-5 rounded-2xl border border-slate-800/80 hover:border-slate-700/80 transition-all duration-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-                >
-                  <div className="flex items-center space-x-4">
-                    <img
-                      src={member.avatarUrl || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=120'}
-                      alt={member.fullName}
-                      className="w-14 h-14 rounded-2xl object-cover border border-slate-700/80"
-                    />
-                    <div>
-                      <div className="flex items-center space-x-2">
-                        <h3 className="text-base font-bold text-white">{member.fullName}</h3>
-                        <span className="text-xs px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-400 font-mono font-semibold">
-                          {member.memberCode}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-400 mt-0.5">{member.phone || member.email}</p>
-                      <div className="flex flex-wrap items-center gap-2 mt-2">
-                        <StatusBadge status={member.subscriptionStatus} />
-                        <span className="text-xs text-slate-400">
-                          {member.planName}
-                          {member.planEndDate && ` (Ends ${member.planEndDate})`}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+          </div>
+          {overrideCount > 0 && (
+            <div className="flex items-center space-x-3 bg-amber-500/5 border border-amber-500/20 px-4 py-2.5 rounded-2xl">
+              <ShieldAlert className="w-5 h-5 text-amber-400" aria-hidden />
+              <div>
+                <p className="text-xs text-amber-300/80 font-medium">Overrides</p>
+                <p className="text-lg font-bold text-amber-200 leading-tight tabular-nums">{overrideCount}</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
 
-                  {/* Actions */}
-                  <div className="flex items-center space-x-2.5 sm:self-center">
-                    <button
-                      onClick={() => handleCheckIn(member)}
-                      className="flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl font-semibold text-xs bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 transition-all duration-200 active:scale-95"
-                    >
-                      <UserCheck className="w-4 h-4" />
-                      <span>Check In</span>
-                    </button>
+      {/* Search */}
+      <div className="glass-panel p-3 sm:p-4 rounded-2xl border border-slate-800/80 shadow-xl">
+        <label htmlFor="member-search" className="sr-only">
+          Search members
+        </label>
+        <div className="relative">
+          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-400" aria-hidden />
+          <input
+            id="member-search"
+            ref={searchRef}
+            type="search"
+            autoFocus
+            autoComplete="off"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={onSearchKeyDown}
+            placeholder="Name, phone or member code…"
+            className="w-full pl-12 pr-24 py-3.5 bg-slate-900/90 border border-slate-700/70 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 text-base font-medium"
+          />
+          <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
+            {isSearching && <Spinner className="w-4 h-4 text-slate-400" />}
+            {searchQuery ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  searchRef.current?.focus();
+                }}
+                className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 focus-ring"
+                aria-label="Clear search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            ) : (
+              <kbd className="hidden sm:inline-block text-[10px] font-mono text-slate-500 border border-slate-700 rounded px-1.5 py-0.5">/</kbd>
+            )}
+          </div>
+        </div>
+        <p className="hidden sm:block text-[11px] text-slate-500 mt-2 px-1">
+          Press <kbd className="font-mono">Enter</kbd> to check in when there is a single match · <kbd className="font-mono">Esc</kbd> clears
+        </p>
+      </div>
 
-                    <button
-                      onClick={() => setSelectedMember(member)}
-                      className="flex items-center justify-center space-x-1.5 px-3 py-2.5 rounded-xl font-medium text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors"
-                      title="Renew or record payment"
-                    >
-                      <CreditCard className="w-4 h-4 text-blue-400" />
-                      <span>Renew</span>
-                    </button>
-                  </div>
-                </div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
+        {/* Results */}
+        <section className="lg:col-span-2 space-y-4" aria-labelledby="results-heading">
+          <h2 id="results-heading" className="text-lg font-bold text-white flex items-center space-x-2">
+            <span>Members</span>
+            <span className="text-xs bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full font-normal" aria-live="polite">
+              {isSearching ? 'Searching…' : `${searchResults.length} found`}
+            </span>
+          </h2>
+
+          {isSearching && searchResults.length === 0 ? (
+            <div className="space-y-3" aria-hidden>
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="glass-panel h-24 rounded-2xl border border-slate-800/80 animate-pulse" />
               ))}
             </div>
+          ) : searchResults.length === 0 ? (
+            <div className="p-10 glass-panel rounded-2xl text-center border border-slate-800/80">
+              <UserIcon className="w-12 h-12 text-slate-600 mx-auto mb-3" aria-hidden />
+              <p className="text-slate-300 font-semibold">No members match "{searchQuery}"</p>
+              <p className="text-xs text-slate-500 mt-1">Check the spelling, or search by phone number or member code.</p>
+            </div>
+          ) : (
+            <ul className={`space-y-3 transition-opacity ${isSearching ? 'opacity-60' : ''}`}>
+              {searchResults.map((member) => {
+                const busy = checkingInId === member.memberProfileId;
+                const justIn = recentlyAdmittedId === member.memberProfileId;
+                return (
+                  <li
+                    key={member.memberProfileId}
+                    className={`glass-panel p-4 sm:p-5 rounded-2xl border transition-all duration-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                      justIn ? 'border-emerald-500/50 ring-1 ring-emerald-500/30' : 'border-slate-800/80 hover:border-slate-700/80'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-4 min-w-0">
+                      <Avatar name={member.fullName} src={member.avatarUrl} size="lg" />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-base font-bold text-white truncate">{member.fullName}</h3>
+                          <span className="text-xs px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-400 font-mono font-semibold">
+                            {member.memberCode}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-0.5 truncate">{member.phone || member.email}</p>
+                        <div className="flex flex-wrap items-center gap-2 mt-2">
+                          <StatusBadge status={member.subscriptionStatus} />
+                          <span className="text-xs text-slate-400">
+                            {member.planName}
+                            {member.planEndDate && member.accessGranted && ` · ${member.daysRemaining} days left`}
+                            {member.planEndDate && !member.accessGranted && ` · ended ${member.planEndDate}`}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5 sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() => handleCheckIn(member)}
+                        disabled={busy || !!checkingInId}
+                        aria-label={`Check in ${member.fullName}`}
+                        className={`flex-1 sm:flex-none min-w-[120px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white shadow-lg transition-all duration-200 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed focus-ring ${
+                          justIn
+                            ? 'bg-emerald-700 shadow-emerald-700/20'
+                            : member.accessGranted
+                              ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
+                              : 'bg-slate-700 hover:bg-slate-600 shadow-black/20'
+                        }`}
+                      >
+                        {busy ? (
+                          <Spinner className="w-4 h-4" />
+                        ) : justIn ? (
+                          <ShieldCheck className="w-4 h-4" aria-hidden />
+                        ) : (
+                          <UserCheck className="w-4 h-4" aria-hidden />
+                        )}
+                        <span>{justIn ? 'Checked in' : member.accessGranted ? 'Check in' : 'Verify entry'}</span>
+                      </button>
+
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => openRenewal(member, false)}
+                          className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl font-medium text-sm bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors focus-ring"
+                        >
+                          <CreditCard className="w-4 h-4 text-blue-400" aria-hidden />
+                          <span>Renew</span>
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
           )}
-        </div>
+        </section>
 
-        {/* Live Today Check-in Feed (1 Column) */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-white flex items-center space-x-2">
-              <span>Today's Attendance Feed</span>
-            </h2>
-          </div>
-
-          <div className="glass-panel p-5 rounded-2xl border border-slate-800/80 max-h-[600px] overflow-y-auto space-y-3">
+        {/* Today's feed */}
+        <section className="space-y-4" aria-labelledby="feed-heading">
+          <h2 id="feed-heading" className="text-lg font-bold text-white">
+            Today's attendance
+          </h2>
+          <div className="glass-panel p-4 sm:p-5 rounded-2xl border border-slate-800/80 max-h-[600px] overflow-y-auto space-y-3">
             {todayCheckIns.length === 0 ? (
               <p className="text-center text-xs text-slate-500 py-8">No visits recorded yet today</p>
             ) : (
               todayCheckIns.map((ci) => (
                 <div
                   key={ci.id}
-                  className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800/60 flex items-center justify-between text-xs"
+                  className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800/60 flex items-center justify-between gap-3 text-xs"
                 >
-                  <div>
-                    <p className="font-bold text-slate-200">{ci.memberName}</p>
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-200 truncate">{ci.memberName}</p>
                     <p className="text-slate-400 font-mono text-[11px] mt-0.5">{ci.memberCode}</p>
+                    {ci.accessOverride && (
+                      <p className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300" title={ci.overrideReason}>
+                        <ShieldAlert className="w-3 h-3" aria-hidden /> Override: {ci.overrideReason}
+                      </p>
+                    )}
                   </div>
-                  <div className="text-right">
-                    <p className="font-semibold text-emerald-400">
-                      {new Date(ci.checkInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  <div className="text-right flex-shrink-0">
+                    <p className="font-semibold text-emerald-400 tabular-nums">
+                      {formatTime(ci.checkInTime)}
                     </p>
-                    <p className="text-slate-400 text-[10px] mt-0.5">By {ci.checkedInBy}</p>
+                    <p className="text-slate-400 text-[10px] mt-0.5">by {ci.checkedInBy}</p>
                   </div>
                 </div>
               ))
             )}
           </div>
-        </div>
+        </section>
       </div>
 
-      {/* Quick Payment / Renewal Modal */}
-      {selectedMember && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl relative">
-            <h3 className="text-lg font-bold text-white mb-1">Record Payment & Renew</h3>
-            <p className="text-xs text-slate-400 mb-4">
-              Renewing subscription for <span className="text-blue-400 font-semibold">{selectedMember.fullName}</span> ({selectedMember.memberCode})
-            </p>
-
-            <form onSubmit={handleRecordPayment} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                  Select Membership Tier
-                </label>
-                <select
-                  value={selectedPlanId}
-                  onChange={(e) => setSelectedPlanId(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm focus:outline-none focus:border-blue-500"
-                >
-                  {plans.map((plan) => (
-                    <option key={plan.id} value={plan.id}>
-                      {plan.name} — ${plan.price.toFixed(2)} ({plan.durationDays} Days)
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                  Payment Method
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {['CARD', 'CASH', 'BANK_TRANSFER'].map((method) => (
-                    <button
-                      key={method}
-                      type="button"
-                      onClick={() => setPaymentMethod(method)}
-                      className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors ${
-                        paymentMethod === method
-                          ? 'bg-blue-600 border-blue-500 text-white'
-                          : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {method.replace('_', ' ')}
-                    </button>
-                  ))}
+      {/* Denied entry */}
+      <Modal
+        open={!!denied}
+        title="Entry not permitted"
+        onClose={() => !isOverriding && setDenied(null)}
+        dismissible={!isOverriding}
+      >
+        {denied && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 p-3 rounded-2xl bg-rose-500/5 border border-rose-500/20">
+              <Avatar name={denied.member.fullName} src={denied.member.avatarUrl} />
+              <div className="min-w-0">
+                <p className="font-semibold text-white truncate">{denied.member.fullName}</p>
+                <div className="flex items-center gap-2 mt-1">
+                  <StatusBadge status={denied.details.subscriptionStatus} />
+                  <span className="text-xs text-slate-400 font-mono">{denied.member.memberCode}</span>
                 </div>
               </div>
+            </div>
+            <p className="text-sm text-slate-300" role="alert">
+              {denied.message}
+            </p>
 
-              <div className="flex items-center space-x-3 pt-4 border-t border-slate-800">
+            {isAdmin && plans.length > 0 && (
+              <button
+                type="button"
+                data-autofocus
+                onClick={() => openRenewal(denied.member, true)}
+                className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold shadow-lg shadow-blue-600/25 focus-ring"
+              >
+                <CreditCard className="w-4 h-4" aria-hidden />
+                Renew & check in
+              </button>
+            )}
+
+            {denied.details.canOverride ? (
+              <form onSubmit={handleOverride} className="space-y-3 pt-3 border-t border-slate-800">
+                <label htmlFor="override-reason" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                  Manager override reason
+                </label>
+                <textarea
+                  id="override-reason"
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  maxLength={255}
+                  rows={2}
+                  required
+                  placeholder="e.g. Renewal paid by bank transfer, awaiting confirmation"
+                  className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                />
+                <p className="text-[11px] text-slate-500">Overrides are recorded in the audit log with your name.</p>
+                <div className="flex flex-col-reverse sm:flex-row gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setDenied(null)}
+                    disabled={isOverriding}
+                    className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800 text-sm font-semibold focus-ring"
+                  >
+                    Don't admit
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isOverriding || overrideReason.trim().length < 3}
+                    className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed focus-ring"
+                  >
+                    {isOverriding ? <Spinner className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" aria-hidden />}
+                    Override & admit
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="pt-3 border-t border-slate-800 space-y-3">
+                <p className="text-xs text-slate-400">
+                  Ask the member to renew at reception, or call a manager if an exception is needed.
+                </p>
                 <button
                   type="button"
-                  onClick={() => setSelectedMember(null)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800 text-xs font-semibold"
+                  data-autofocus={!isAdmin || undefined}
+                  onClick={() => setDenied(null)}
+                  className="w-full py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800 text-sm font-semibold focus-ring"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isProcessingPayment}
-                  className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-600/25 disabled:opacity-50"
-                >
-                  {isProcessingPayment ? 'Processing...' : 'Confirm Payment'}
+                  Close
                 </button>
               </div>
-            </form>
+            )}
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
+
+      {/* Renewal */}
+      <Modal
+        open={!!renewMember}
+        title="Record payment & renew"
+        description={
+          renewMember && (
+            <>
+              Renewing <span className="text-blue-400 font-semibold">{renewMember.fullName}</span> ({renewMember.memberCode})
+              {admitAfterRenewal && ' — they will be checked in once payment is recorded.'}
+            </>
+          )
+        }
+        onClose={() => setRenewMember(null)}
+        dismissible={!isProcessingPayment}
+      >
+        <form onSubmit={handleRecordPayment} className="space-y-4">
+          <div>
+            <label htmlFor="renew-plan" className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
+              Membership plan
+            </label>
+            <select
+              id="renew-plan"
+              data-autofocus
+              value={selectedPlanId}
+              onChange={(e) => setSelectedPlanId(e.target.value)}
+              className="w-full px-3 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm focus:outline-none focus:border-blue-500"
+            >
+              {plans.map((plan) => (
+                <option key={plan.id} value={plan.id}>
+                  {plan.name} — {formatCurrency(plan.price)} ({plan.durationDays} days)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <fieldset>
+            <legend className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">Payment received by</legend>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="radiogroup">
+              {PAYMENT_CHOICES.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={paymentMethod === value}
+                  onClick={() => setPaymentMethod(value)}
+                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors focus-ring ${
+                    paymentMethod === value
+                      ? 'bg-blue-600 border-blue-500 text-white'
+                      : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+
+          {chosenPlan && (
+            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-900/70 border border-slate-800 text-sm">
+              <span className="text-slate-400">Amount to collect</span>
+              <span className="font-bold text-white tabular-nums">{formatCurrency(chosenPlan.price)}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col-reverse sm:flex-row gap-3 pt-4 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => setRenewMember(null)}
+              disabled={isProcessingPayment}
+              className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 hover:text-white hover:bg-slate-800 text-sm font-semibold focus-ring"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isProcessingPayment || !chosenPlan}
+              className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold shadow-lg shadow-blue-600/25 disabled:opacity-50 focus-ring"
+            >
+              {isProcessingPayment && <Spinner className="w-4 h-4" />}
+              {admitAfterRenewal ? 'Confirm & check in' : 'Confirm payment'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

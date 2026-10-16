@@ -27,50 +27,85 @@ import {
   HostedCheckoutResponse,
   DunningAttemptResponse,
   WebhookEventResponse,
+  ApiErrorResponse,
 } from '../types';
+
+/*
+ * Session model (Phase 3 hardening)
+ * - The short-lived ACCESS token lives only in memory (never localStorage), so an XSS
+ *   payload cannot exfiltrate a long-lived credential from storage.
+ * - The REFRESH token is an HttpOnly, SameSite=Strict cookie scoped to /api/v1/auth that
+ *   JavaScript can never read. Cookie-authenticated calls carry X-Requested-With, which
+ *   cross-site attackers cannot set without a CORS preflight.
+ */
+let accessToken: string | null = null;
+
+export const getAccessToken = (): string | null => accessToken;
+export const setAccessToken = (token: string | null): void => {
+  accessToken = token;
+};
+
+/** Fired when the session can no longer be renewed (expired, revoked, or logged out elsewhere). */
+export const SESSION_EXPIRED_EVENT = 'gym:session-expired';
+
+// Remove credentials persisted by earlier versions of the app
+['gym_auth_token', 'gym_refresh_token', 'gym_user'].forEach((key) => localStorage.removeItem(key));
 
 const api = axios.create({
   baseURL: '/api/v1',
+  withCredentials: true,
+  timeout: 20000,
   headers: {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
   },
 });
 
-// Attach JWT token from localStorage to outgoing requests (excluding public auth endpoints)
-api.interceptors.request.use((config) => {
-  const isPublicAuth =
-    config.url?.includes('/auth/login') ||
-    config.url?.includes('/auth/register') ||
-    config.url?.includes('/auth/bootstrap') ||
-    config.url?.includes('/auth/forgot-password') ||
-    config.url?.includes('/auth/reset-password') ||
-    config.url?.includes('/auth/verify-email') ||
-    config.url?.includes('/auth/invitation') ||
-    config.url?.includes('/auth/accept-invite');
+const PUBLIC_AUTH_PATHS = [
+  '/auth/login',
+  '/auth/register',
+  '/auth/bootstrap',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+  '/auth/verify-email',
+  '/auth/resend-verification',
+  '/auth/invitation',
+  '/auth/accept-invite',
+  '/auth/refresh',
+];
 
-  const token = localStorage.getItem('gym_auth_token');
-  if (token && !isPublicAuth) {
-    config.headers.Authorization = `Bearer ${token}`;
+const isPublicAuthPath = (url?: string) => !!url && PUBLIC_AUTH_PATHS.some((p) => url.includes(p));
+
+api.interceptors.request.use((config) => {
+  if (accessToken && !isPublicAuthPath(config.url)) {
+    config.headers.Authorization = `Bearer ${accessToken}`;
   }
   return config;
 });
 
-// Intercept 401s to attempt silent token refresh before failing
-let isRefreshing = false;
-let failedQueue: Array<{
-  resolve: (value?: unknown) => void;
-  reject: (reason?: any) => void;
-}> = [];
+/**
+ * Single-flight session refresh: concurrent 401s share one /auth/refresh call so the
+ * rotating refresh token is only presented once.
+ */
+let refreshInFlight: Promise<string> | null = null;
 
-const processQueue = (error: any, token: string | null = null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else {
-      prom.resolve(token);
-    }
-  });
-  failedQueue = [];
+export const refreshSession = (): Promise<string> => {
+  if (!refreshInFlight) {
+    refreshInFlight = axios
+      .post<RefreshTokenResponse>('/api/v1/auth/refresh', {}, {
+        withCredentials: true,
+        timeout: 20000,
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      })
+      .then((res) => {
+        setAccessToken(res.data.token);
+        return res.data.token;
+      })
+      .finally(() => {
+        refreshInFlight = null;
+      });
+  }
+  return refreshInFlight;
 };
 
 api.interceptors.response.use(
@@ -80,67 +115,65 @@ api.interceptors.response.use(
 
     if (
       error.response?.status === 401 &&
+      originalRequest &&
       !originalRequest._retry &&
-      !originalRequest.url?.includes('/auth/login') &&
-      !originalRequest.url?.includes('/auth/refresh') &&
-      !originalRequest.url?.includes('/auth/bootstrap')
+      !isPublicAuthPath(originalRequest.url) &&
+      !originalRequest.url?.includes('/auth/logout')
     ) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then((token) => {
-            originalRequest.headers.Authorization = `Bearer ${token}`;
-            return api(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
       originalRequest._retry = true;
-      isRefreshing = true;
-
-      const storedRefreshToken = localStorage.getItem('gym_refresh_token');
-      if (storedRefreshToken) {
-        try {
-          const res = await axios.post<RefreshTokenResponse>('/api/v1/auth/refresh', {
-            refreshToken: storedRefreshToken,
-          });
-
-          const { token, refreshToken } = res.data;
-          localStorage.setItem('gym_auth_token', token);
-          if (refreshToken) {
-            localStorage.setItem('gym_refresh_token', refreshToken);
-          }
-
-          api.defaults.headers.common.Authorization = `Bearer ${token}`;
-          originalRequest.headers.Authorization = `Bearer ${token}`;
-
-          processQueue(null, token);
-          return api(originalRequest);
-        } catch (refreshErr) {
-          processQueue(refreshErr, null);
-          localStorage.removeItem('gym_auth_token');
-          localStorage.removeItem('gym_refresh_token');
-          localStorage.removeItem('gym_user');
-          if (window.location.pathname !== '/login') {
-            window.location.href = '/login';
-          }
-          return Promise.reject(refreshErr);
-        } finally {
-          isRefreshing = false;
-        }
-      } else {
-        localStorage.removeItem('gym_auth_token');
-        localStorage.removeItem('gym_user');
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login';
-        }
+      try {
+        const token = await refreshSession();
+        originalRequest.headers.Authorization = `Bearer ${token}`;
+        return api(originalRequest);
+      } catch (refreshErr) {
+        setAccessToken(null);
+        window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+        return Promise.reject(refreshErr);
       }
     }
 
     return Promise.reject(error);
   }
 );
+
+/** Normalised view of an API failure for UI messaging. */
+export interface ApiError {
+  status: number;
+  code?: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export const parseApiError = (err: unknown, fallback = 'Something went wrong. Please try again.'): ApiError => {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as Partial<ApiErrorResponse> | undefined;
+    if (!err.response) {
+      return {
+        status: 0,
+        message: err.code === 'ECONNABORTED'
+          ? 'The server took too long to respond. Please try again.'
+          : 'Unable to reach the server. Check your connection and try again.',
+      };
+    }
+    if (err.response.status === 429) {
+      const retry = err.response.headers?.['retry-after'];
+      return {
+        status: 429,
+        code: 'RATE_LIMITED',
+        message: `Too many attempts. Please wait ${retry ? `${retry} seconds` : 'a moment'} and try again.`,
+      };
+    }
+    return {
+      status: err.response.status,
+      code: data?.code,
+      message: data?.message || fallback,
+      details: data?.details,
+    };
+  }
+  return { status: 0, message: fallback };
+};
+
+export const getErrorMessage = (err: unknown, fallback?: string): string => parseApiError(err, fallback).message;
 
 export const authApi = {
   getBootstrapStatus: async (): Promise<BootstrapStatusResponse> => {
@@ -201,10 +234,7 @@ export const authApi = {
     const res = await api.post<{ message: string }>('/auth/resend-verification', null, { params: { email } });
     return res.data;
   },
-  refreshToken: async (refreshToken: string): Promise<RefreshTokenResponse> => {
-    const res = await api.post<RefreshTokenResponse>('/auth/refresh', { refreshToken });
-    return res.data;
-  },
+  refreshToken: async (): Promise<string> => refreshSession(),
   logout: async (): Promise<void> => {
     try {
       await api.post('/auth/logout');
@@ -273,8 +303,11 @@ export const checkInApi = {
     });
     return res.data;
   },
-  checkIn: async (memberProfileId: string, notes?: string): Promise<CheckInResponse> => {
-    const res = await api.post<CheckInResponse>('/check-ins', { memberProfileId, notes });
+  checkIn: async (
+    memberProfileId: string,
+    options: { notes?: string; override?: boolean; overrideReason?: string } = {}
+  ): Promise<CheckInResponse> => {
+    const res = await api.post<CheckInResponse>('/check-ins', { memberProfileId, ...options });
     return res.data;
   },
   getToday: async (): Promise<CheckInResponse[]> => {

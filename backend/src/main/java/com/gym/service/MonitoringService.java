@@ -1,5 +1,7 @@
 package com.gym.service;
 
+import com.gym.exception.BusinessRuleException;
+import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.MonitoringDTOs.*;
 import com.gym.entity.*;
 import com.gym.repository.*;
@@ -24,7 +26,7 @@ public class MonitoringService {
     @Transactional
     public WorkoutLogResponse logWorkout(LogWorkoutRequest request) {
         MemberProfile profile = memberProfileRepository.findById(request.getMemberProfileId())
-                .orElseThrow(() -> new RuntimeException("Member profile not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
 
         WorkoutRoutine routine = null;
         if (request.getRoutineId() != null) {
@@ -42,7 +44,7 @@ public class MonitoringService {
         if (request.getItems() != null) {
             for (WorkoutLogItemDto itemDto : request.getItems()) {
                 Exercise exercise = exerciseRepository.findById(itemDto.getExerciseId())
-                        .orElseThrow(() -> new RuntimeException("Exercise not found"));
+                        .orElseThrow(() -> new ResourceNotFoundException("Exercise not found"));
 
                 WorkoutLogItem item = WorkoutLogItem.builder()
                         .exercise(exercise)
@@ -68,7 +70,7 @@ public class MonitoringService {
     @Transactional
     public BodyMetricResponse recordBodyMetric(BodyMetricRequest request) {
         MemberProfile profile = memberProfileRepository.findById(request.getMemberProfileId())
-                .orElseThrow(() -> new RuntimeException("Member profile not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
 
         BodyMetric metric = BodyMetric.builder()
                 .memberProfile(profile)

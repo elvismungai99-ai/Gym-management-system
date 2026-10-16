@@ -33,4 +33,12 @@ public class CheckIn {
     private User checkedInByUser;
 
     private String notes;
+
+    /** True when a manager admitted a member whose membership did not grant access. */
+    @Builder.Default
+    @Column(name = "access_override", nullable = false)
+    private boolean accessOverride = false;
+
+    @Column(name = "override_reason")
+    private String overrideReason;
 }

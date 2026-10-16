@@ -13,6 +13,9 @@ import com.gym.security.ResourceSecurityService;
 import com.gym.service.AuditService;
 import com.gym.service.AuthService;
 import com.gym.service.EmailService;
+import com.gym.service.RefreshTokenService;
+import com.gym.repository.InvoiceRepository;
+import com.gym.repository.MemberSubscriptionRepository;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
@@ -125,7 +128,7 @@ public class SecurityVerificationRunner {
 
             AuthService authService = new AuthService(
                     authManager, userRepo, profileRepo, inviteRepo, tokenRepo,
-                    encoder, jwtUtils, userDetailsService, emailService, auditService);
+                    encoder, jwtUtils, userDetailsService, emailService, auditService, mock(RefreshTokenService.class));
 
             when(userRepo.existsByEmail(any())).thenReturn(false);
             when(userRepo.save(any())).thenAnswer(invocation -> {
@@ -212,7 +215,7 @@ public class SecurityVerificationRunner {
 
             AuthService authService = new AuthService(
                     authManager, userRepo, profileRepo, inviteRepo, tokenRepo,
-                    encoder, jwtUtils, userDetailsService, emailService, auditService);
+                    encoder, jwtUtils, userDetailsService, emailService, auditService, mock(RefreshTokenService.class));
 
             String inviteToken = "valid-invite-token-12345";
             StaffInvitation invitation = StaffInvitation.builder()
@@ -285,7 +288,7 @@ public class SecurityVerificationRunner {
 
             AuthService authService = new AuthService(
                     authManager, userRepo, profileRepo, inviteRepo, tokenRepo,
-                    encoder, jwtUtils, userDetailsService, emailService, auditService);
+                    encoder, jwtUtils, userDetailsService, emailService, auditService, mock(RefreshTokenService.class));
 
             User member = User.builder()
                     .id(UUID.randomUUID())
@@ -353,7 +356,7 @@ public class SecurityVerificationRunner {
 
             AuthService authService = new AuthService(
                     authManager, userRepo, profileRepo, inviteRepo, tokenRepo,
-                    encoder, jwtUtils, userDetailsService, emailService, auditService);
+                    encoder, jwtUtils, userDetailsService, emailService, auditService, mock(RefreshTokenService.class));
             ReflectionTestUtils.setField(authService, "maxFailedAttempts", 5);
             ReflectionTestUtils.setField(authService, "lockoutDurationMinutes", 15);
 
@@ -412,7 +415,7 @@ public class SecurityVerificationRunner {
 
             AuthService authService = new AuthService(
                     authManager, userRepo, profileRepo, inviteRepo, tokenRepo,
-                    encoder, jwtUtils, userDetailsService, emailService, auditService);
+                    encoder, jwtUtils, userDetailsService, emailService, auditService, mock(RefreshTokenService.class));
 
             User suspendedUser = User.builder()
                     .id(UUID.randomUUID())
@@ -457,7 +460,7 @@ public class SecurityVerificationRunner {
 
             AuthService authService = new AuthService(
                     authManager, userRepo, profileRepo, inviteRepo, tokenRepo,
-                    encoder, jwtUtils, userDetailsService, emailService, auditService);
+                    encoder, jwtUtils, userDetailsService, emailService, auditService, mock(RefreshTokenService.class));
 
             User user = User.builder()
                     .id(UUID.randomUUID())
@@ -485,7 +488,7 @@ public class SecurityVerificationRunner {
     private static void testResourceSecurityIdorPrevention() {
         try {
             MemberProfileRepository profileRepo = mock(MemberProfileRepository.class);
-            ResourceSecurityService securityService = new ResourceSecurityService(profileRepo);
+            ResourceSecurityService securityService = new ResourceSecurityService(profileRepo, mock(MemberSubscriptionRepository.class), mock(InvoiceRepository.class));
 
             UUID memberAProfileId = UUID.randomUUID();
             UUID memberBProfileId = UUID.randomUUID();

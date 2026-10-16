@@ -56,14 +56,26 @@ public class ManualCashGateway implements PaymentGateway {
                 .build();
     }
 
+    /**
+     * Counter payments are recorded by authenticated staff, never by an inbound webhook.
+     * Accepting unauthenticated callbacks here would let anyone fabricate payments.
+     */
     @Override
     public WebhookValidationResult validateWebhook(String rawPayload, Map<String, String> headers) {
         return WebhookValidationResult.builder()
-                .valid(true)
-                .eventId("manual_" + UUID.randomUUID())
-                .eventType("manual.counter.recorded")
-                .payload(rawPayload)
+                .valid(false)
+                .errorMessage("MANUAL gateway does not accept webhooks")
                 .build();
+    }
+
+    @Override
+    public boolean supportsSelfService() {
+        return false;
+    }
+
+    @Override
+    public boolean supportsWebhooks() {
+        return false;
     }
 }
 

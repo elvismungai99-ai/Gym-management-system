@@ -2,7 +2,6 @@ package com.gym.controller;
 
 import com.gym.dto.BillingDTOs.*;
 import com.gym.dto.PagedResponse;
-import com.gym.entity.DunningAttempt;
 import com.gym.entity.MembershipPlan;
 import com.gym.gateway.PaymentGatewayRegistry;
 import com.gym.gateway.dto.PaymentGatewayDTOs.HostedCheckoutResponse;
@@ -27,6 +26,10 @@ import java.util.UUID;
 @RequestMapping("/api/v1/billing")
 @RequiredArgsConstructor
 public class BillingController {
+
+    /** Members may only act on their own subscriptions; staff may act on any. */
+    private static final String SUBSCRIPTION_OWNER_OR_STAFF =
+            "hasAnyRole('ADMIN', 'SUPER_ADMIN') or (hasRole('MEMBER') and @resourceSecurity.canAccessSubscription(authentication, #id))";
 
     private final BillingService billingService;
     private final SubscriptionLifecycleService lifecycleService;
@@ -109,7 +112,7 @@ public class BillingController {
     }
 
     @GetMapping("/invoices/{id}/pdf")
-    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN') or (hasRole('MEMBER') and @resourceSecurity.canAccessInvoice(authentication, #id))")
     public ResponseEntity<byte[]> downloadInvoicePdf(@PathVariable UUID id) throws IOException {
         byte[] pdfBytes = billingService.getInvoicePdf(id);
         return ResponseEntity.ok()
@@ -134,7 +137,7 @@ public class BillingController {
     }
 
     @GetMapping("/subscriptions/{id}/proration-preview")
-    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize(SUBSCRIPTION_OWNER_OR_STAFF)
     public ResponseEntity<ProrationPreviewResponse> previewProration(
             @PathVariable UUID id,
             @RequestParam UUID newPlanId) {
@@ -142,16 +145,20 @@ public class BillingController {
     }
 
     @PostMapping("/subscriptions/{id}/upgrade")
-    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize(SUBSCRIPTION_OWNER_OR_STAFF)
     public ResponseEntity<SubscriptionResponse> upgradePlan(
             @PathVariable UUID id,
             @Valid @RequestBody UpgradePlanRequest request,
             @AuthenticationPrincipal UserDetails userDetails) {
+        if (isMember(userDetails)) {
+            // Members pay for upgrades themselves: forbid the staff-only counter gateway
+            gatewayRegistry.getSelfServiceGateway(request.getGateway() != null ? request.getGateway() : "STRIPE");
+        }
         return ResponseEntity.ok(lifecycleService.upgradePlan(id, request, userDetails.getUsername()));
     }
 
     @PostMapping("/subscriptions/{id}/freeze")
-    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize(SUBSCRIPTION_OWNER_OR_STAFF)
     public ResponseEntity<SubscriptionResponse> freezeSubscription(
             @PathVariable UUID id,
             @Valid @RequestBody FreezeSubscriptionRequest request,
@@ -160,7 +167,7 @@ public class BillingController {
     }
 
     @PostMapping("/subscriptions/{id}/unfreeze")
-    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize(SUBSCRIPTION_OWNER_OR_STAFF)
     public ResponseEntity<SubscriptionResponse> unfreezeSubscription(
             @PathVariable UUID id,
             @AuthenticationPrincipal UserDetails userDetails) {
@@ -168,7 +175,7 @@ public class BillingController {
     }
 
     @PostMapping("/subscriptions/{id}/cancel")
-    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    @PreAuthorize(SUBSCRIPTION_OWNER_OR_STAFF)
     public ResponseEntity<SubscriptionResponse> cancelSubscription(
             @PathVariable UUID id,
             @Valid @RequestBody CancelSubscriptionRequest request,
@@ -179,16 +186,21 @@ public class BillingController {
     // 6. DUNNING RETRIES
     @GetMapping("/dunning")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
-    public ResponseEntity<List<DunningAttempt>> getDunningAttempts() {
-        return ResponseEntity.ok(dunningService.getActiveDunningList());
+    public ResponseEntity<List<DunningAttemptResponse>> getDunningAttempts() {
+        return ResponseEntity.ok(dunningService.getActiveDunningResponses());
     }
 
     @PostMapping("/dunning/{id}/retry")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
-    public ResponseEntity<DunningAttempt> retryDunning(
+    public ResponseEntity<DunningAttemptResponse> retryDunning(
             @PathVariable UUID id,
             @AuthenticationPrincipal UserDetails userDetails) {
         String staffEmail = userDetails != null ? userDetails.getUsername() : null;
-        return ResponseEntity.ok(dunningService.manualRetry(id, staffEmail));
+        return ResponseEntity.ok(dunningService.manualRetryAsResponse(id, staffEmail));
+    }
+
+    private static boolean isMember(UserDetails userDetails) {
+        return userDetails != null && userDetails.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_MEMBER".equals(a.getAuthority()));
     }
 }

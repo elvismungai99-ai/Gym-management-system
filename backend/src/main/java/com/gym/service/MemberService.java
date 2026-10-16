@@ -1,5 +1,7 @@
 package com.gym.service;
 
+import com.gym.exception.BusinessRuleException;
+import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.MemberDTOs.*;
 import com.gym.dto.PagedResponse;
 import com.gym.entity.*;
@@ -64,14 +66,14 @@ public class MemberService {
     @Transactional(readOnly = true)
     public MemberDetailResponse getMemberById(UUID memberProfileId) {
         MemberProfile profile = memberProfileRepository.findById(memberProfileId)
-                .orElseThrow(() -> new RuntimeException("Member not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Member not found"));
         return mapToMemberDetail(profile);
     }
 
     @Transactional
     public MemberDetailResponse createMember(CreateMemberRequest request) {
         if (userRepository.existsByEmail(request.getEmail())) {
-            throw new RuntimeException("Email already exists: " + request.getEmail());
+            throw new IllegalArgumentException("A user with this email already exists");
         }
 
         User user = User.builder()
@@ -116,10 +118,10 @@ public class MemberService {
     @Transactional
     public MemberDetailResponse assignTrainer(UUID memberProfileId, UUID trainerId) {
         MemberProfile profile = memberProfileRepository.findById(memberProfileId)
-                .orElseThrow(() -> new RuntimeException("Member not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Member not found"));
 
         User trainer = userRepository.findById(trainerId)
-                .orElseThrow(() -> new RuntimeException("Trainer not found"));
+                .orElseThrow(() -> new ResourceNotFoundException("Trainer not found"));
 
         profile.setAssignedTrainer(trainer);
         MemberProfile saved = memberProfileRepository.save(profile);

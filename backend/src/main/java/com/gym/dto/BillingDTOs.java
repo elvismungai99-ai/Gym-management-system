@@ -1,6 +1,9 @@
 package com.gym.dto;
 
+import com.gym.entity.DunningAttempt;
 import com.gym.entity.DunningStatus;
+import com.gym.entity.MemberSubscription;
+import com.gym.entity.User;
 import com.gym.entity.InvoiceStatus;
 import com.gym.entity.PaymentMethod;
 import com.gym.entity.SubscriptionStatus;
@@ -248,5 +251,23 @@ public class BillingDTOs {
         private LocalDate nextRetryDate;
         private DunningStatus status;
         private String failureReason;
+
+        public static DunningAttemptResponse from(DunningAttempt attempt) {
+            MemberSubscription sub = attempt.getSubscription();
+            User user = sub != null && sub.getMemberProfile() != null ? sub.getMemberProfile().getUser() : null;
+            return DunningAttemptResponse.builder()
+                    .id(attempt.getId())
+                    .subscriptionId(sub != null ? sub.getId() : null)
+                    .memberName(user != null ? user.getFullName() : "Unknown member")
+                    .memberEmail(user != null ? user.getEmail() : null)
+                    .planName(sub != null && sub.getPlan() != null ? sub.getPlan().getName() : null)
+                    .attemptNumber(attempt.getAttemptNumber())
+                    .maxAttempts(attempt.getMaxAttempts())
+                    .attemptDate(attempt.getAttemptDate())
+                    .nextRetryDate(attempt.getNextRetryDate())
+                    .status(attempt.getStatus())
+                    .failureReason(attempt.getFailureReason())
+                    .build();
+        }
     }
 }

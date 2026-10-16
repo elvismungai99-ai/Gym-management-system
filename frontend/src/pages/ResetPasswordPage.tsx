@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
-import { authApi } from '../api/client';
+import { authApi, getErrorMessage } from '../api/client';
 import { Dumbbell, KeyRound, ArrowRight, CheckCircle2 } from 'lucide-react';
 
 export const ResetPasswordPage: React.FC = () => {
@@ -44,7 +44,7 @@ export const ResetPasswordPage: React.FC = () => {
       await authApi.resetPassword(token, password);
       setSuccess(true);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Failed to reset password. The link may have expired.');
+      setError(getErrorMessage(err, 'Failed to reset password. The link may have expired.'));
     } finally {
       setIsLoading(false);
     }

@@ -11,6 +11,7 @@ import com.gym.repository.VerificationTokenRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
@@ -43,8 +44,16 @@ public class AuthService {
     private final CustomUserDetailsService userDetailsService;
     private final EmailService emailService;
     private final AuditService auditService;
+    private final RefreshTokenService refreshTokenService;
 
     private final Object bootstrapLock = new Object();
+
+    /**
+     * BCrypt hash compared against when the email is unknown, so a login for a
+     * non-existent account costs the same time as a real one (prevents user
+     * enumeration via response timing). Computed lazily once.
+     */
+    private volatile String timingEqualizerHash;
 
     @Value("${app.security.max-failed-attempts:5}")
     private int maxFailedAttempts;
@@ -104,8 +113,13 @@ public class AuthService {
     public AuthResponse login(LoginRequest request) {
         String email = request.getEmail() != null ? request.getEmail().trim().toLowerCase() : "";
 
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new BadCredentialsException("Invalid email or password"));
+        Optional<User> userOpt = userRepository.findByEmail(email);
+        if (userOpt.isEmpty()) {
+            equalizeTiming(request.getPassword());
+            log.warn("[AUDIT] LOGIN_FAILED unknown_account");
+            throw new BadCredentialsException("Invalid email or password");
+        }
+        User user = userOpt.get();
 
         // 1. Verify account lockout
         if (user.getLockoutUntil() != null) {
@@ -145,7 +159,7 @@ public class AuthService {
 
             UserDetails userDetails = (UserDetails) authentication.getPrincipal();
             String accessToken = jwtUtils.generateAccessToken(userDetails, user.getTokenVersion());
-            String refreshToken = jwtUtils.generateRefreshToken(userDetails, user.getTokenVersion());
+            String refreshToken = issueRefreshToken(user, userDetails, null);
 
             log.info("[AUDIT] LOGIN_SUCCESS user={} role={}", email, user.getRole());
 
@@ -331,7 +345,7 @@ public class AuthService {
 
         UserDetails userDetails = userDetailsService.loadUserByUsername(email);
         String accessToken = jwtUtils.generateAccessToken(userDetails, saved.getTokenVersion());
-        String refreshToken = jwtUtils.generateRefreshToken(userDetails, saved.getTokenVersion());
+        String refreshToken = issueRefreshToken(saved, userDetails, null);
 
         UserDto userDto = mapToUserDto(saved, null);
 
@@ -395,6 +409,7 @@ public class AuthService {
         user.setFailedLoginAttempts(0);
         user.setLockoutUntil(null);
         userRepository.save(user);
+        refreshTokenService.revokeAllForUser(user, RefreshTokenService.REASON_CREDENTIALS_CHANGED);
 
         token.setUsedAt(LocalDateTime.now());
         verificationTokenRepository.save(token);
@@ -428,13 +443,19 @@ public class AuthService {
 
     @Transactional
     public void resendVerification(String email) {
-        String normalizedEmail = email.trim().toLowerCase();
-        User user = userRepository.findByEmail(normalizedEmail)
-                .orElseThrow(() -> new IllegalArgumentException("User not found: " + normalizedEmail));
-
-        if (user.isEmailVerified()) {
-            throw new IllegalStateException("Email is already verified.");
+        if (email == null || email.isBlank()) {
+            return;
         }
+        String normalizedEmail = email.trim().toLowerCase();
+        Optional<User> userOpt = userRepository.findByEmail(normalizedEmail);
+
+        // Silently ignore unknown or already-verified accounts so this public endpoint
+        // cannot be used to discover which emails are registered.
+        if (userOpt.isEmpty() || userOpt.get().isEmailVerified()) {
+            log.info("[AUTH] Verification resend ignored (unknown or already verified account)");
+            return;
+        }
+        User user = userOpt.get();
 
         String verifyToken = UUID.randomUUID().toString();
         VerificationToken token = VerificationToken.builder()
@@ -449,7 +470,11 @@ public class AuthService {
     }
 
     @Transactional
-    public UserDto registerStaff(StaffRegistrationRequest request) {
+    public UserDto registerStaff(StaffRegistrationRequest request, String callerEmail) {
+        User caller = userRepository.findByEmail(callerEmail != null ? callerEmail.trim().toLowerCase() : "")
+                .orElseThrow(() -> new AccessDeniedException("Caller account not found"));
+        assertCanGrantStaffRole(caller, request.getRole());
+
         String email = request.getEmail().trim().toLowerCase();
         if (userRepository.existsByEmail(email)) {
             throw new IllegalArgumentException("Email is already registered: " + email);
@@ -471,21 +496,27 @@ public class AuthService {
         User saved = userRepository.save(user);
 
         auditService.log("STAFF_CREATED_DIRECT", "USER", saved.getId().toString(),
-                "Direct staff creation for " + email + " as " + saved.getRole());
+                "Direct staff creation for " + email + " as " + saved.getRole(),
+                caller.getEmail(), caller.getRole().name());
 
         return mapToUserDto(saved, null);
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * Exchanges a refresh token for a new access/refresh pair. The presented token is
+     * consumed (rotation); replaying an old token revokes every session for the user.
+     */
+    @Transactional(noRollbackFor = {BadCredentialsException.class, DisabledException.class})
     public RefreshTokenResponse refreshToken(RefreshTokenRequest request) {
-        String refreshToken = request.getRefreshToken();
-        if (!jwtUtils.validateTokenType(refreshToken, JwtUtils.TOKEN_TYPE_REFRESH)) {
+        String refreshToken = request != null ? request.getRefreshToken() : null;
+        if (refreshToken == null || refreshToken.isBlank()
+                || !jwtUtils.validateTokenType(refreshToken, JwtUtils.TOKEN_TYPE_REFRESH)) {
             throw new BadCredentialsException("Invalid or expired refresh token");
         }
 
         String username = jwtUtils.getUsernameFromJwtToken(refreshToken);
         User user = userRepository.findByEmail(username)
-                .orElseThrow(() -> new BadCredentialsException("User not found for refresh token"));
+                .orElseThrow(() -> new BadCredentialsException("Invalid or expired refresh token"));
 
         if (user.getStatus() != UserStatus.ACTIVE) {
             throw new DisabledException("User account is not active");
@@ -497,9 +528,12 @@ public class AuthService {
             throw new BadCredentialsException("Refresh token has been revoked or superseded");
         }
 
+        RefreshToken consumed = refreshTokenService.consume(refreshToken);
+
         UserDetails userDetails = userDetailsService.loadUserByUsername(username);
         String newAccessToken = jwtUtils.generateAccessToken(userDetails, user.getTokenVersion());
-        String newRefreshToken = jwtUtils.generateRefreshToken(userDetails, user.getTokenVersion());
+        String newRefreshToken = issueRefreshToken(user, userDetails, consumed.getFamilyId());
+        refreshTokenService.linkSuccessor(consumed, newRefreshToken);
 
         log.info("[AUDIT] TOKEN_REFRESH_SUCCESS user={}", username);
 
@@ -517,6 +551,7 @@ public class AuthService {
         userRepository.findByEmail(normalizedEmail).ifPresent(user -> {
             user.setTokenVersion(user.getTokenVersion() + 1);
             userRepository.save(user);
+            refreshTokenService.revokeAllForUser(user, RefreshTokenService.REASON_LOGOUT);
             auditService.log("USER_LOGOUT", "USER", user.getId().toString(),
                     "User logged out, session invalidated", normalizedEmail, user.getRole().name());
             log.info("[AUDIT] LOGOUT_SUCCESS user={} session_invalidated_version={}", normalizedEmail, user.getTokenVersion());
@@ -541,6 +576,7 @@ public class AuthService {
         user.setPassword(passwordEncoder.encode(request.getNewPassword()));
         user.setTokenVersion(user.getTokenVersion() + 1);
         userRepository.save(user);
+        refreshTokenService.revokeAllForUser(user, RefreshTokenService.REASON_CREDENTIALS_CHANGED);
 
         auditService.log("PASSWORD_CHANGED", "USER", user.getId().toString(),
                 "User changed their password", normalizedEmail, user.getRole().name());
@@ -561,6 +597,41 @@ public class AuthService {
         }
 
         return mapToUserDto(user, memberProfileId);
+    }
+
+    /**
+     * Role-grant policy shared with staff invitations: nobody can mint a SUPER_ADMIN,
+     * only a SUPER_ADMIN can create ADMINs, and members are never created here.
+     */
+    private void assertCanGrantStaffRole(User caller, Role requestedRole) {
+        if (requestedRole == null) {
+            throw new IllegalArgumentException("Role is required");
+        }
+        if (requestedRole == Role.ROLE_SUPER_ADMIN) {
+            log.warn("[SECURITY] PRIVILEGE_ESCALATION_BLOCKED caller={} attempted to create SUPER_ADMIN", caller.getEmail());
+            throw new AccessDeniedException("Super Administrator accounts cannot be created through this endpoint.");
+        }
+        if (requestedRole == Role.ROLE_ADMIN && caller.getRole() != Role.ROLE_SUPER_ADMIN) {
+            log.warn("[SECURITY] PRIVILEGE_ESCALATION_BLOCKED caller={} role={} attempted to create ADMIN", caller.getEmail(), caller.getRole());
+            throw new AccessDeniedException("Only Super Administrators can create Administrator accounts.");
+        }
+        if (requestedRole == Role.ROLE_MEMBER) {
+            throw new IllegalArgumentException("Use member registration to create member accounts.");
+        }
+    }
+
+    private String issueRefreshToken(User user, UserDetails userDetails, UUID familyId) {
+        RefreshTokenService.IssuedToken issued = refreshTokenService.issue(user, userDetails, familyId);
+        return issued != null ? issued.token() : null;
+    }
+
+    private void equalizeTiming(String rawPassword) {
+        String hash = timingEqualizerHash;
+        if (hash == null) {
+            hash = passwordEncoder.encode(UUID.randomUUID().toString());
+            timingEqualizerHash = hash;
+        }
+        passwordEncoder.matches(rawPassword != null ? rawPassword : "", hash);
     }
 
     private UserDto mapToUserDto(User user, UUID memberProfileId) {

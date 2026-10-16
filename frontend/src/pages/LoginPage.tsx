@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-import { authApi } from '../api/client';
+import React, { useState, useEffect, useRef } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { homePathFor, LogoutReason, useAuth } from '../context/AuthContext';
+import { Role } from '../types';
+import { authApi, getErrorMessage } from '../api/client';
 import { Dumbbell, ArrowRight, UserPlus, LogIn, Sparkles, KeyRound, CheckCircle, ShieldAlert } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
@@ -27,8 +28,36 @@ export const LoginPage: React.FC = () => {
   const [successMessage, setSuccessMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
 
-  const { login, register, bootstrap } = useAuth();
+  const { login, register, bootstrap, user, isLoading: isSessionLoading } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
+  const navState = (location.state ?? {}) as { reason?: LogoutReason; from?: string };
+
+  const SESSION_NOTICES: Partial<Record<LogoutReason, string>> = {
+    expired: 'Your session expired. Please sign in again to continue.',
+    idle: 'You were signed out after a period of inactivity.',
+    'password-changed': 'Password updated. Please sign in with your new password.',
+    'other-tab': 'You signed out in another tab.',
+  };
+  const sessionNotice = navState.reason ? SESSION_NOTICES[navState.reason] : undefined;
+
+  /** Send users back where they were, but only to an in-app path their role can open. */
+  const redirectAfterLogin = (role: Role) => {
+    const from = navState.from;
+    const safeFrom = from && from.startsWith('/') && !from.startsWith('//') && !from.startsWith('/login') ? from : null;
+    const memberArea = (path: string) => path.startsWith('/member');
+    const allowed = safeFrom && (role === 'ROLE_MEMBER' ? memberArea(safeFrom) : !memberArea(safeFrom));
+    navigate(allowed ? safeFrom! : homePathFor(role), { replace: true });
+  };
+
+  // Already signed in (e.g. opened /login in a new tab): go straight to the app.
+  // Skipped while this page is completing its own sign-in, which redirects itself.
+  const signingInRef = useRef(false);
+  useEffect(() => {
+    if (!isSessionLoading && user && !signingInRef.current) {
+      navigate(homePathFor(user.role), { replace: true });
+    }
+  }, [isSessionLoading, user, navigate]);
 
   useEffect(() => {
     checkBootstrap();
@@ -54,16 +83,12 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
 
     try {
-      await login(loginEmail, loginPassword);
-      const savedUserStr = localStorage.getItem('gym_user');
-      const savedUser = savedUserStr ? JSON.parse(savedUserStr) : null;
-      if (savedUser?.role === 'ROLE_MEMBER') {
-        navigate('/member');
-      } else {
-        navigate('/check-in');
-      }
+      signingInRef.current = true;
+      const signedIn = await login(loginEmail.trim(), loginPassword);
+      redirectAfterLogin(signedIn.role);
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Invalid email or password credentials');
+      signingInRef.current = false;
+      setError(getErrorMessage(err, 'Invalid email or password credentials'));
     } finally {
       setIsLoading(false);
     }
@@ -97,17 +122,19 @@ export const LoginPage: React.FC = () => {
 
     setIsLoading(true);
     try {
+      signingInRef.current = true;
       await register({
-        email: regEmail,
+        email: regEmail.trim(),
         password: regPassword,
         firstName,
         lastName,
         phone: phone || undefined,
       });
 
-      navigate('/member');
+      navigate('/member', { replace: true });
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Registration failed. Please verify your details.');
+      signingInRef.current = false;
+      setError(getErrorMessage(err, 'Registration failed. Please verify your details.'));
     } finally {
       setIsLoading(false);
     }
@@ -124,6 +151,7 @@ export const LoginPage: React.FC = () => {
 
     setIsLoading(true);
     try {
+      signingInRef.current = true;
       await bootstrap({
         email: regEmail,
         password: regPassword,
@@ -132,9 +160,10 @@ export const LoginPage: React.FC = () => {
         phone: phone || undefined,
       });
 
-      navigate('/admin');
+      navigate('/admin', { replace: true });
     } catch (err: any) {
-      setError(err.response?.data?.message || 'Bootstrap initialization failed. Please try again.');
+      signingInRef.current = false;
+      setError(getErrorMessage(err, 'Bootstrap initialization failed. Please try again.'));
     } finally {
       setIsLoading(false);
     }
@@ -222,8 +251,15 @@ export const LoginPage: React.FC = () => {
             </div>
           )}
 
+          {sessionNotice && !error && viewMode === 'login' && (
+            <div role="status" className="mb-5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs font-medium leading-relaxed flex items-center space-x-2">
+              <ShieldAlert className="w-4 h-4 flex-shrink-0" aria-hidden />
+              <span>{sessionNotice}</span>
+            </div>
+          )}
+
           {error && (
-            <div className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium leading-relaxed">
+            <div role="alert" className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-medium leading-relaxed">
               {error}
             </div>
           )}
@@ -257,6 +293,7 @@ export const LoginPage: React.FC = () => {
                     <input
                       type="text"
                       value={firstName}
+                      autoComplete="given-name"
                       onChange={(e) => setFirstName(e.target.value)}
                       required
                       className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-amber-500"
@@ -270,6 +307,7 @@ export const LoginPage: React.FC = () => {
                     <input
                       type="text"
                       value={lastName}
+                      autoComplete="family-name"
                       onChange={(e) => setLastName(e.target.value)}
                       required
                       className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-amber-500"
@@ -285,6 +323,7 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="email"
                     value={regEmail}
+                    autoComplete="email"
                     onChange={(e) => setRegEmail(e.target.value)}
                     required
                     className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-amber-500"
@@ -299,6 +338,7 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="tel"
                     value={phone}
+                    autoComplete="tel"
                     onChange={(e) => setPhone(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-amber-500"
                     placeholder="+1 555-0100"
@@ -313,6 +353,7 @@ export const LoginPage: React.FC = () => {
                     <input
                       type="password"
                       value={regPassword}
+                      autoComplete="new-password"
                       onChange={(e) => setRegPassword(e.target.value)}
                       required
                       className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-amber-500"
@@ -326,6 +367,7 @@ export const LoginPage: React.FC = () => {
                     <input
                       type="password"
                       value={confirmPassword}
+                      autoComplete="new-password"
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       required
                       className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-amber-500"
@@ -356,6 +398,7 @@ export const LoginPage: React.FC = () => {
                 <input
                   type="email"
                   value={loginEmail}
+                  autoComplete="username"
                   onChange={(e) => setLoginEmail(e.target.value)}
                   required
                   className="w-full px-4 py-3 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors text-sm"
@@ -383,6 +426,7 @@ export const LoginPage: React.FC = () => {
                 <input
                   type="password"
                   value={loginPassword}
+                  autoComplete="current-password"
                   onChange={(e) => setLoginPassword(e.target.value)}
                   required
                   className="w-full px-4 py-3 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors text-sm"
@@ -437,6 +481,7 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="email"
                     value={forgotEmail}
+                    autoComplete="email"
                     onChange={(e) => setForgotEmail(e.target.value)}
                     required
                     className="w-full px-4 py-3 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 text-sm"
@@ -485,6 +530,7 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="text"
                     value={firstName}
+                    autoComplete="given-name"
                     onChange={(e) => setFirstName(e.target.value)}
                     required
                     className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500"
@@ -498,6 +544,7 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="text"
                     value={lastName}
+                    autoComplete="family-name"
                     onChange={(e) => setLastName(e.target.value)}
                     required
                     className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500"
@@ -513,6 +560,7 @@ export const LoginPage: React.FC = () => {
                 <input
                   type="email"
                   value={regEmail}
+                  autoComplete="email"
                   onChange={(e) => setRegEmail(e.target.value)}
                   required
                   className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500"
@@ -527,6 +575,7 @@ export const LoginPage: React.FC = () => {
                 <input
                   type="tel"
                   value={phone}
+                  autoComplete="tel"
                   onChange={(e) => setPhone(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500"
                   placeholder="+1 555-0199"
@@ -541,6 +590,7 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="password"
                     value={regPassword}
+                    autoComplete="new-password"
                     onChange={(e) => setRegPassword(e.target.value)}
                     required
                     className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500"
@@ -554,6 +604,7 @@ export const LoginPage: React.FC = () => {
                   <input
                     type="password"
                     value={confirmPassword}
+                    autoComplete="new-password"
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     required
                     className="w-full px-3.5 py-2.5 bg-slate-900/80 border border-slate-700/80 rounded-xl text-white placeholder-slate-500 text-sm focus:outline-none focus:border-blue-500"

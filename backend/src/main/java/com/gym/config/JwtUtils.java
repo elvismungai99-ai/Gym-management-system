@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -23,6 +24,8 @@ public class JwtUtils {
     public static final String CLAIM_ROLES = "roles";
     public static final String CLAIM_TOKEN_TYPE = "tokenType";
     public static final String CLAIM_TOKEN_VERSION = "tokenVersion";
+
+    public static final String ISSUER = "apexgym-api";
 
     public static final String TOKEN_TYPE_ACCESS = "ACCESS";
     public static final String TOKEN_TYPE_REFRESH = "REFRESH";
@@ -55,6 +58,8 @@ public class JwtUtils {
                 .collect(Collectors.toList());
 
         return Jwts.builder()
+                .issuer(ISSUER)
+                .id(UUID.randomUUID().toString())
                 .subject(userPrincipal.getUsername())
                 .claim(CLAIM_ROLES, roles)
                 .claim(CLAIM_TOKEN_TYPE, TOKEN_TYPE_ACCESS)
@@ -76,7 +81,17 @@ public class JwtUtils {
     }
 
     public String generateRefreshToken(UserDetails userPrincipal, long tokenVersion) {
+        return generateRefreshToken(userPrincipal, tokenVersion, UUID.randomUUID().toString());
+    }
+
+    /**
+     * Issues a refresh token whose {@code jti} is registered server-side, enabling
+     * rotation and reuse detection (see RefreshTokenService).
+     */
+    public String generateRefreshToken(UserDetails userPrincipal, long tokenVersion, String tokenId) {
         return Jwts.builder()
+                .issuer(ISSUER)
+                .id(tokenId)
                 .subject(userPrincipal.getUsername())
                 .claim(CLAIM_TOKEN_TYPE, TOKEN_TYPE_REFRESH)
                 .claim(CLAIM_TOKEN_VERSION, tokenVersion)
@@ -89,9 +104,14 @@ public class JwtUtils {
     public Claims getClaims(String token) {
         return Jwts.parser()
                 .verifyWith(getSigningKey())
+                .requireIssuer(ISSUER)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
+    }
+
+    public String getTokenId(String token) {
+        return getClaims(token).getId();
     }
 
     public String getUsernameFromJwtToken(String token) {
@@ -119,7 +139,7 @@ public class JwtUtils {
 
     public boolean validateJwtToken(String authToken) {
         try {
-            Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(authToken);
+            Jwts.parser().verifyWith(getSigningKey()).requireIssuer(ISSUER).build().parseSignedClaims(authToken);
             return true;
         } catch (SecurityException | MalformedJwtException e) {
             log.warn("Invalid JWT signature or format: {}", e.getMessage());
@@ -129,6 +149,9 @@ public class JwtUtils {
             log.warn("JWT token is unsupported: {}", e.getMessage());
         } catch (IllegalArgumentException e) {
             log.warn("JWT claims string is empty: {}", e.getMessage());
+        } catch (JwtException e) {
+            // Covers missing/incorrect issuer and any other claim validation failure
+            log.warn("JWT rejected: {}", e.getMessage());
         }
         return false;
     }

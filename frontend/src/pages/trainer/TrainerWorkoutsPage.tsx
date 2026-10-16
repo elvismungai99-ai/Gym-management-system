@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { memberApi, workoutApi } from '../../api/client';
+import { memberApi, workoutApi, getErrorMessage } from '../../api/client';
+import { useToast } from '../../components/ui/Toast';
 import { Exercise, WorkoutRoutine, RoutineItem } from '../../types';
 import { Dumbbell, Plus, Trash2, Calendar, Target, CheckCircle } from 'lucide-react';
 
 export const TrainerWorkoutsPage: React.FC = () => {
+  const toast = useToast();
   const [members, setMembers] = useState<any[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [exercises, setExercises] = useState<Exercise[]>([]);
@@ -39,7 +41,7 @@ export const TrainerWorkoutsPage: React.FC = () => {
         setSelectedMemberId(membersData[0].memberProfileId);
       }
     } catch (err) {
-      console.error('Failed to load trainer data', err);
+      toast.error('Failed to load trainer data', getErrorMessage(err));
     }
   };
 
@@ -48,7 +50,7 @@ export const TrainerWorkoutsPage: React.FC = () => {
       const data = await workoutApi.getRoutines(memberProfileId);
       setRoutines(data);
     } catch (err) {
-      console.error('Failed to load routines', err);
+      toast.error('Failed to load routines', getErrorMessage(err));
     }
   };
 
@@ -95,7 +97,7 @@ export const TrainerWorkoutsPage: React.FC = () => {
       loadMemberRoutines(selectedMemberId);
       setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
-      console.error('Failed to save routine', err);
+      toast.error('Failed to save routine', getErrorMessage(err));
     }
   };
 

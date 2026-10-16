@@ -147,7 +147,7 @@ public class RevenueEngineVerificationRunner {
         AuditService audit = mock(AuditService.class);
 
         SubscriptionLifecycleService service = new SubscriptionLifecycleService(
-                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit
+                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit, invoiceNumbers()
         );
 
         UUID subId = UUID.randomUUID();
@@ -208,7 +208,7 @@ public class RevenueEngineVerificationRunner {
         AuditService audit = mock(AuditService.class);
 
         SubscriptionLifecycleService service = new SubscriptionLifecycleService(
-                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit
+                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit, invoiceNumbers()
         );
 
         UUID subId = UUID.randomUUID();
@@ -262,7 +262,7 @@ public class RevenueEngineVerificationRunner {
         AuditService audit = mock(AuditService.class);
 
         SubscriptionLifecycleService service = new SubscriptionLifecycleService(
-                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit
+                subRepo, planRepo, payRepo, invRepo, reg, dunning, audit, invoiceNumbers()
         );
 
         UUID subId = UUID.randomUUID();
@@ -367,11 +367,12 @@ public class RevenueEngineVerificationRunner {
         AuditService audit = mock(AuditService.class);
 
         WebhookService webhookService = new WebhookService(
-                reg, whRepo, subRepo, profRepo, planRepo, payRepo, invRepo, dunning, audit
+                reg, whRepo, subRepo, profRepo, planRepo, payRepo, invRepo, dunning, audit, invoiceNumbers(), mock(WebhookEventRecorder.class)
         );
 
         PaymentGateway mockGateway = mock(PaymentGateway.class);
         when(reg.getGateway("STRIPE")).thenReturn(mockGateway);
+        when(mockGateway.supportsWebhooks()).thenReturn(true);
 
         String eventId = "evt_idemp_999";
         WebhookValidationResult valResult = WebhookValidationResult.builder()
@@ -421,7 +422,7 @@ public class RevenueEngineVerificationRunner {
         AuditService audit = mock(AuditService.class);
 
         DunningService dunningService = new DunningService(
-                dunningRepo, subRepo, invRepo, payRepo, reg, email, audit
+                dunningRepo, subRepo, invRepo, payRepo, reg, email, audit, invoiceNumbers()
         );
 
         User user = User.builder().id(UUID.randomUUID()).email("dunning@test.com").firstName("Dave").lastName("Miller").build();
@@ -532,5 +533,10 @@ public class RevenueEngineVerificationRunner {
             System.err.println("  [FAIL] testPdfInvoiceGeneration threw IOException: " + e.getMessage());
         }
     }
-}
 
+    private static InvoiceNumberGenerator invoiceNumbers() {
+        InvoiceNumberGenerator generator = mock(InvoiceNumberGenerator.class);
+        when(generator.next()).thenReturn("INV-TEST-000001");
+        return generator;
+    }
+}

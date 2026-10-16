@@ -3,6 +3,7 @@ package com.gym.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gym.entity.*;
+import com.gym.exception.WebhookVerificationException;
 import com.gym.gateway.PaymentGateway;
 import com.gym.gateway.PaymentGatewayRegistry;
 import com.gym.gateway.dto.PaymentGatewayDTOs.WebhookValidationResult;
@@ -35,17 +36,31 @@ public class WebhookService {
     private final InvoiceRepository invoiceRepository;
     private final DunningService dunningService;
     private final AuditService auditService;
+    private final InvoiceNumberGenerator invoiceNumberGenerator;
+    private final WebhookEventRecorder webhookEventRecorder;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Transactional
     public WebhookProcessResult processWebhook(String gatewayName, String rawPayload, Map<String, String> headers, String clientProvidedIdempotencyKey) {
-        PaymentGateway gateway = gatewayRegistry.getGateway(gatewayName);
+        PaymentGateway gateway;
+        try {
+            gateway = gatewayRegistry.getGateway(gatewayName);
+        } catch (IllegalArgumentException e) {
+            throw new WebhookVerificationException("Unknown webhook gateway: " + gatewayName);
+        }
+        if (!gateway.supportsWebhooks()) {
+            log.warn("[SECURITY] Rejected webhook addressed to non-webhook gateway {}", gatewayName);
+            throw new WebhookVerificationException("Gateway " + gatewayName + " does not accept webhooks");
+        }
 
-        // 1. Validate Cryptographic Signature
+        // 1. Validate authenticity (signature / callback secret)
         WebhookValidationResult validation = gateway.validateWebhook(rawPayload, headers);
-        if (!validation.isValid()) {
-            log.warn("Webhook validation failed for {}: {}", gatewayName, validation.getErrorMessage());
-            throw new SecurityException("Webhook signature verification failed: " + validation.getErrorMessage());
+        if (validation == null || !validation.isValid()) {
+            String reason = validation != null ? validation.getErrorMessage() : "no validation result";
+            log.warn("[SECURITY] Webhook validation failed for {}: {}", gatewayName, reason);
+            auditService.log("WEBHOOK_REJECTED", "WEBHOOK", gatewayName,
+                    "Rejected unauthenticated webhook: " + reason);
+            throw new WebhookVerificationException(reason);
         }
 
         String eventId = validation.getEventId();
@@ -97,10 +112,11 @@ public class WebhookService {
 
         } catch (Exception e) {
             log.error("Error processing webhook {} event {}", gatewayName, eventId, e);
-            webhookEvent.setStatus("FAILED");
-            webhookEvent.setErrorMessage(e.getMessage());
-            webhookEventRepository.save(webhookEvent);
-            throw new RuntimeException("Webhook processing error: " + e.getMessage(), e);
+            // Recorded in its own transaction: this one is about to roll back so the gateway
+            // retries the delivery and no partial business state is committed.
+            webhookEventRecorder.markFailed(gatewayName, eventId, validation.getEventType(), rawPayload,
+                    idempotencyKey, e.getMessage());
+            throw new IllegalStateException("Webhook event could not be processed", e);
         }
     }
 
@@ -139,10 +155,8 @@ public class WebhookService {
         JsonNode dataObj = root.path("data").path("object");
         String metadataMemberId = dataObj.path("metadata").path("memberProfileId").asText(null);
         String metadataPlanId = dataObj.path("metadata").path("planId").asText(null);
-        double amount = dataObj.path("amount_total").asDouble(dataObj.path("amount").asDouble(0.0)) / 100.0;
-        if (amount == 0.0) {
-            amount = dataObj.path("amount").asDouble(49.99);
-        }
+        // Stripe reports amounts in minor units (cents)
+        long minorUnits = dataObj.path("amount_total").asLong(dataObj.path("amount").asLong(0L));
 
         if (metadataMemberId != null && metadataPlanId != null) {
             UUID memberId = UUID.fromString(metadataMemberId);
@@ -152,6 +166,10 @@ public class WebhookService {
             MembershipPlan plan = planRepository.findById(planId).orElse(null);
 
             if (profile != null && plan != null) {
+                BigDecimal amount = minorUnits > 0
+                        ? BigDecimal.valueOf(minorUnits).movePointLeft(2)
+                        : plan.getPrice();
+
                 // Activate or renew subscription
                 MemberSubscription sub = subscriptionRepository.findTopByMemberProfileIdOrderByEndDateDesc(memberId)
                         .orElse(null);
@@ -178,11 +196,11 @@ public class WebhookService {
                 MemberSubscription savedSub = subscriptionRepository.save(newSub);
 
                 // Save Payment and Invoice
-                String invNum = "INV-" + (System.currentTimeMillis() % 10000000);
+                String invNum = invoiceNumberGenerator.next();
                 Payment payment = Payment.builder()
                         .memberProfile(profile)
                         .subscription(savedSub)
-                        .amount(BigDecimal.valueOf(amount))
+                        .amount(amount)
                         .paymentMethod(PaymentMethod.STRIPE)
                         .invoiceNumber(invNum)
                         .gateway(gatewayName)
@@ -197,8 +215,8 @@ public class WebhookService {
                         .memberProfile(profile)
                         .subscription(savedSub)
                         .payment(payment)
-                        .subtotal(BigDecimal.valueOf(amount))
-                        .totalAmount(BigDecimal.valueOf(amount))
+                        .subtotal(amount)
+                        .totalAmount(amount)
                         .status(InvoiceStatus.PAID)
                         .paidAt(LocalDateTime.now())
                         .notes("Paid via " + gatewayName + " webhook")
@@ -213,10 +231,7 @@ public class WebhookService {
         String subscriptionId = dataObj.path("subscription").asText(null);
 
         if (subscriptionId != null) {
-            // Find subscription by gatewaySubscriptionId
-            subscriptionRepository.findAll().stream()
-                    .filter(s -> subscriptionId.equals(s.getGatewaySubscriptionId()))
-                    .findFirst()
+            subscriptionRepository.findFirstByGatewaySubscriptionId(subscriptionId)
                     .ifPresent(sub -> {
                         dunningService.initiateDunning(sub, null, "Webhook payment failure notification from " + gatewayName);
                     });
@@ -228,9 +243,7 @@ public class WebhookService {
         String subscriptionId = dataObj.path("id").asText(null);
 
         if (subscriptionId != null) {
-            subscriptionRepository.findAll().stream()
-                    .filter(s -> subscriptionId.equals(s.getGatewaySubscriptionId()))
-                    .findFirst()
+            subscriptionRepository.findFirstByGatewaySubscriptionId(subscriptionId)
                     .ifPresent(sub -> {
                         sub.setStatus(SubscriptionStatus.CANCELLED);
                         sub.setCancelledAt(LocalDateTime.now());

@@ -251,11 +251,16 @@ public class AuthDTOs {
     @NoArgsConstructor
     @AllArgsConstructor
     @Builder
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     public static class ApiErrorResponse {
         private int status;
         private String error;
         private String message;
         private String path;
         private LocalDateTime timestamp;
+        /** Machine-readable error code for business-rule failures (e.g. CHECK_IN_DENIED). */
+        private String code;
+        /** Optional structured context for the UI (never contains secrets or stack traces). */
+        private java.util.Map<String, Object> details;
     }
 }

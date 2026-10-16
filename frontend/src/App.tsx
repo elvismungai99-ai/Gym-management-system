@@ -1,93 +1,133 @@
-import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import React, { lazy, Suspense } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { AuthProvider, homePathFor, useAuth } from './context/AuthContext';
+import { ToastProvider } from './components/ui/Toast';
+import { ConfirmProvider } from './components/ui/ConfirmDialog';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { PageLoader } from './components/ui/Spinner';
 import { Layout } from './components/Layout';
 import { LoginPage } from './pages/LoginPage';
-import { AcceptInvitePage } from './pages/AcceptInvitePage';
-import { ResetPasswordPage } from './pages/ResetPasswordPage';
-import { VerifyEmailPage } from './pages/VerifyEmailPage';
-import { FrontDeskCheckInPage } from './pages/frontdesk/FrontDeskCheckInPage';
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
-import { TrainerWorkoutsPage } from './pages/trainer/TrainerWorkoutsPage';
-import { MemberProgressPage } from './pages/member/MemberProgressPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { Role } from './types';
+
+// Route-level code splitting: each role downloads only the screens it can open
+const AcceptInvitePage = lazy(() => import('./pages/AcceptInvitePage').then((m) => ({ default: m.AcceptInvitePage })));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
+const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })));
+const FrontDeskCheckInPage = lazy(() =>
+  import('./pages/frontdesk/FrontDeskCheckInPage').then((m) => ({ default: m.FrontDeskCheckInPage }))
+);
+const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
+const TrainerWorkoutsPage = lazy(() => import('./pages/trainer/TrainerWorkoutsPage').then((m) => ({ default: m.TrainerWorkoutsPage })));
+const MemberProgressPage = lazy(() => import('./pages/member/MemberProgressPage').then((m) => ({ default: m.MemberProgressPage })));
+
+const STAFF: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER'];
+const ADMINS: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN'];
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
   allowedRoles?: Role[];
 }
 
+/**
+ * UX guard only: the API enforces every permission server-side. This keeps users out of
+ * screens they cannot use and remembers where they were heading before sign-in.
+ */
 const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, allowedRoles }) => {
-  const { user, token, isLoading, hasRole } = useAuth();
+  const { user, isLoading, hasRole, logoutReason } = useAuth();
+  const location = useLocation();
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-sm">
-        Loading session...
+      <div className="min-h-screen bg-slate-950">
+        <PageLoader label="Restoring your session…" />
       </div>
     );
   }
 
-  if (!token || !user) {
-    return <Navigate to="/login" replace />;
+  if (!user) {
+    return (
+      <Navigate to="/login" replace state={{ from: location.pathname + location.search, reason: logoutReason ?? undefined }} />
+    );
   }
 
   if (allowedRoles && !hasRole(allowedRoles)) {
-    const defaultPath = user.role === 'ROLE_MEMBER' ? '/member' : '/check-in';
-    return <Navigate to={defaultPath} replace />;
+    return <Navigate to={homePathFor(user.role)} replace />;
   }
 
   return <>{children}</>;
 };
 
+const HomeRedirect: React.FC = () => {
+  const { user, isLoading } = useAuth();
+  if (isLoading) return <PageLoader label="Restoring your session…" />;
+  return <Navigate to={user ? homePathFor(user.role) : '/login'} replace />;
+};
+
 export const App: React.FC = () => {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/accept-invite" element={<AcceptInvitePage />} />
-          <Route path="/reset-password" element={<ResetPasswordPage />} />
-          <Route path="/verify-email" element={<VerifyEmailPage />} />
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <ErrorBoundary>
+        <ToastProvider>
+          <ConfirmProvider>
+            <AuthProvider>
+              <Suspense fallback={<div className="min-h-screen bg-slate-950"><PageLoader /></div>}>
+                <Routes>
+                  <Route path="/" element={<HomeRedirect />} />
+                  <Route path="/login" element={<LoginPage />} />
+                  <Route path="/accept-invite" element={<AcceptInvitePage />} />
+                  <Route path="/reset-password" element={<ResetPasswordPage />} />
+                  <Route path="/verify-email" element={<VerifyEmailPage />} />
 
-          <Route
-            element={
-              <ProtectedRoute>
-                <Layout />
-              </ProtectedRoute>
-            }
-          >
-            <Route
-              path="/check-in"
-              element={
-                <ProtectedRoute allowedRoles={['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER']}>
-                  <FrontDeskCheckInPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/admin"
-              element={
-                <ProtectedRoute allowedRoles={['ROLE_SUPER_ADMIN', 'ROLE_ADMIN']}>
-                  <AdminDashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/trainer"
-              element={
-                <ProtectedRoute allowedRoles={['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER']}>
-                  <TrainerWorkoutsPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="/member" element={<MemberProgressPage />} />
-          </Route>
+                  <Route
+                    element={
+                      <ProtectedRoute>
+                        <Layout />
+                      </ProtectedRoute>
+                    }
+                  >
+                    <Route
+                      path="/check-in"
+                      element={
+                        <ProtectedRoute allowedRoles={STAFF}>
+                          <FrontDeskCheckInPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/admin"
+                      element={
+                        <ProtectedRoute allowedRoles={ADMINS}>
+                          <AdminDashboardPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/trainer"
+                      element={
+                        <ProtectedRoute allowedRoles={STAFF}>
+                          <TrainerWorkoutsPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/member"
+                      element={
+                        <ProtectedRoute allowedRoles={['ROLE_MEMBER']}>
+                          <MemberProgressPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                  </Route>
 
-          <Route path="*" element={<Navigate to="/login" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+                  <Route path="*" element={<NotFoundPage />} />
+                </Routes>
+              </Suspense>
+            </AuthProvider>
+          </ConfirmProvider>
+        </ToastProvider>
+      </ErrorBoundary>
+    </BrowserRouter>
   );
 };
 

@@ -1,5 +1,7 @@
 package com.gym.service;
 
+import com.gym.exception.BusinessRuleException;
+import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.BillingDTOs.*;
 import com.gym.entity.*;
 import com.gym.gateway.PaymentGateway;
@@ -33,6 +35,7 @@ public class SubscriptionLifecycleService {
     private final PaymentGatewayRegistry gatewayRegistry;
     private final DunningService dunningService;
     private final AuditService auditService;
+    private final InvoiceNumberGenerator invoiceNumberGenerator;
 
     /**
      * Previews proration calculation for upgrading or changing a subscription.
@@ -40,11 +43,11 @@ public class SubscriptionLifecycleService {
     @Transactional(readOnly = true)
     public ProrationPreviewResponse previewProration(UUID subscriptionId, UUID newPlanId) {
         MemberSubscription sub = subscriptionRepository.findById(subscriptionId)
-                .orElseThrow(() -> new IllegalArgumentException("Subscription not found: " + subscriptionId));
+                .orElseThrow(() -> new ResourceNotFoundException("Subscription not found"));
 
         MembershipPlan currentPlan = sub.getPlan();
         MembershipPlan newPlan = planRepository.findById(newPlanId)
-                .orElseThrow(() -> new IllegalArgumentException("Target plan not found: " + newPlanId));
+                .orElseThrow(() -> new ResourceNotFoundException("Target plan not found"));
 
         LocalDate today = LocalDate.now();
         LocalDate periodStart = sub.getCurrentPeriodStart() != null ? sub.getCurrentPeriodStart() : sub.getStartDate();
@@ -83,10 +86,10 @@ public class SubscriptionLifecycleService {
     @Transactional
     public SubscriptionResponse upgradePlan(UUID subscriptionId, UpgradePlanRequest request, String actorEmail) {
         MemberSubscription sub = subscriptionRepository.findById(subscriptionId)
-                .orElseThrow(() -> new IllegalArgumentException("Subscription not found: " + subscriptionId));
+                .orElseThrow(() -> new ResourceNotFoundException("Subscription not found"));
 
         MembershipPlan newPlan = planRepository.findById(request.getNewPlanId())
-                .orElseThrow(() -> new IllegalArgumentException("Target plan not found: " + request.getNewPlanId()));
+                .orElseThrow(() -> new ResourceNotFoundException("Target plan not found"));
 
         ProrationPreviewResponse proration = previewProration(subscriptionId, request.getNewPlanId());
         BigDecimal amountToCharge = proration.getNetChargeToday();
@@ -109,10 +112,10 @@ public class SubscriptionLifecycleService {
                     .build());
 
             if (!result.isSuccess()) {
-                throw new RuntimeException("Prorated payment failed: " + result.getErrorMessage());
+                throw new BusinessRuleException("PAYMENT_DECLINED", "Prorated payment failed: " + result.getErrorMessage());
             }
 
-            String invoiceNumber = "INV-" + (System.currentTimeMillis() % 10000000);
+            String invoiceNumber = invoiceNumberGenerator.next();
             payment = Payment.builder()
                     .memberProfile(sub.getMemberProfile())
                     .subscription(sub)
@@ -186,7 +189,7 @@ public class SubscriptionLifecycleService {
     @Transactional
     public SubscriptionResponse freezeSubscription(UUID subscriptionId, FreezeSubscriptionRequest request, String actorEmail) {
         MemberSubscription sub = subscriptionRepository.findById(subscriptionId)
-                .orElseThrow(() -> new IllegalArgumentException("Subscription not found: " + subscriptionId));
+                .orElseThrow(() -> new ResourceNotFoundException("Subscription not found"));
 
         if (sub.getStatus() == SubscriptionStatus.FROZEN) {
             throw new IllegalStateException("Subscription is already frozen.");
@@ -213,7 +216,7 @@ public class SubscriptionLifecycleService {
     @Transactional
     public SubscriptionResponse unfreezeSubscription(UUID subscriptionId, String actorEmail) {
         MemberSubscription sub = subscriptionRepository.findById(subscriptionId)
-                .orElseThrow(() -> new IllegalArgumentException("Subscription not found: " + subscriptionId));
+                .orElseThrow(() -> new ResourceNotFoundException("Subscription not found"));
 
         if (sub.getStatus() != SubscriptionStatus.FROZEN) {
             throw new IllegalStateException("Subscription is not currently frozen.");
@@ -249,7 +252,7 @@ public class SubscriptionLifecycleService {
     @Transactional
     public SubscriptionResponse cancelSubscription(UUID subscriptionId, CancelSubscriptionRequest request, String actorEmail) {
         MemberSubscription sub = subscriptionRepository.findById(subscriptionId)
-                .orElseThrow(() -> new IllegalArgumentException("Subscription not found: " + subscriptionId));
+                .orElseThrow(() -> new ResourceNotFoundException("Subscription not found"));
 
         sub.setAutoRenew(false);
         sub.setCancelledAt(LocalDateTime.now());
@@ -316,7 +319,7 @@ public class SubscriptionLifecycleService {
                     sub.setStatus(SubscriptionStatus.ACTIVE);
                     subscriptionRepository.save(sub);
 
-                    String invNum = "INV-" + (System.currentTimeMillis() % 10000000);
+                    String invNum = invoiceNumberGenerator.next();
                     Payment payment = Payment.builder()
                             .memberProfile(sub.getMemberProfile())
                             .subscription(sub)
