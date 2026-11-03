@@ -414,4 +414,82 @@ export interface AttendanceRegisterResponse {
   members: MemberRegisterEntry[];
 }
 
+export type ClassStatus = 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED';
+export type BookingStatus = 'CONFIRMED' | 'WAITLISTED' | 'CANCELLED' | 'ATTENDED';
+
+export interface GymClass {
+  id: string;
+  name: string;
+  description?: string;
+  category: string;
+  defaultCapacity: number;
+  defaultDurationMinutes: number;
+  active: boolean;
+}
+
+export interface ClassSchedule {
+  id: string;
+  gymClassId: string;
+  className: string;
+  classCategory: string;
+  trainerId: string;
+  trainerName: string;
+  room: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  confirmedCount: number;
+  availableSpots: number;
+  waitlistCount: number;
+  status: ClassStatus;
+  userBookingStatus?: BookingStatus;
+  userWaitlistPosition?: number;
+}
+
+export interface BookClassResponse {
+  bookingId: string;
+  scheduleId: string;
+  className: string;
+  status: BookingStatus;
+  waitlistPosition?: number;
+  message: string;
+}
+
+export interface ClassBooking {
+  bookingId: string;
+  scheduleId: string;
+  className: string;
+  classCategory: string;
+  trainerName: string;
+  room: string;
+  startTime: string;
+  endTime: string;
+  status: BookingStatus;
+  waitlistPosition?: number;
+  bookedAt: string;
+}
+
+export interface ClassAttendee {
+  bookingId: string;
+  memberProfileId: string;
+  memberCode: string;
+  memberName: string;
+  phone?: string;
+  bookedAt: string;
+  waitlistPosition?: number;
+}
+
+export interface ClassRoster {
+  scheduleId: string;
+  className: string;
+  trainerName: string;
+  room: string;
+  startTime: string;
+  endTime: string;
+  capacity: number;
+  confirmedAttendees: ClassAttendee[];
+  waitlistAttendees: ClassAttendee[];
+}
+
+
 

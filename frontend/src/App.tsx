@@ -19,9 +19,11 @@ const FrontDeskCheckInPage = lazy(() =>
 const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
 const TrainerWorkoutsPage = lazy(() => import('./pages/trainer/TrainerWorkoutsPage').then((m) => ({ default: m.TrainerWorkoutsPage })));
 const MemberProgressPage = lazy(() => import('./pages/member/MemberProgressPage').then((m) => ({ default: m.MemberProgressPage })));
+const ClassSchedulePage = lazy(() => import('./pages/classes/ClassSchedulePage').then((m) => ({ default: m.ClassSchedulePage })));
 
 const STAFF: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER'];
 const ADMINS: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN'];
+const ALL_ROLES: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER', 'ROLE_MEMBER'];
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -98,6 +100,14 @@ export const App: React.FC = () => {
                       element={
                         <ProtectedRoute allowedRoles={ADMINS}>
                           <AdminDashboardPage />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/classes"
+                      element={
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                          <ClassSchedulePage />
                         </ProtectedRoute>
                       }
                     />

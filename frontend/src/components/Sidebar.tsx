@@ -3,7 +3,7 @@ import { NavLink } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Role } from '../types';
 import { Avatar } from './ui/Avatar';
-import { Dumbbell, UserCheck, LayoutDashboard, Activity, LogOut, CalendarDays, LucideIcon } from 'lucide-react';
+import { Dumbbell, UserCheck, LayoutDashboard, Activity, LogOut, CalendarDays, Users, LucideIcon } from 'lucide-react';
 
 interface NavItem {
   to: string;
@@ -15,10 +15,12 @@ interface NavItem {
 
 const STAFF: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER'];
 const ADMINS: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN'];
+const ALL_ROLES: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN', 'ROLE_TRAINER', 'ROLE_MEMBER'];
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/admin', label: 'Admin Management', icon: LayoutDashboard, iconClass: 'text-blue-300', roles: ADMINS },
   { to: '/check-in', label: 'Front-Desk Check-in', icon: UserCheck, iconClass: 'text-emerald-400', roles: STAFF },
+  { to: '/classes', label: 'Class Schedules', icon: Users, iconClass: 'text-amber-400', roles: ALL_ROLES },
   { to: '/trainer', label: 'Workout Builder', icon: CalendarDays, iconClass: 'text-indigo-400', roles: ['ROLE_TRAINER'] },
   { to: '/member', label: 'My Progress', icon: Activity, iconClass: 'text-cyan-400', roles: ['ROLE_MEMBER'] },
 ];

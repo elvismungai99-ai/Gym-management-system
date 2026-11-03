@@ -122,7 +122,7 @@ class PostgresIntegrationTest {
 
         Integer migrationCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = TRUE", Integer.class);
-        assertEquals(7, migrationCount, "All 7 Flyway migrations (V1..V7) must succeed on PostgreSQL");
+        assertEquals(8, migrationCount, "All 8 Flyway migrations (V1..V8) must succeed on PostgreSQL");
 
         // Verify PostgreSQL native sequence via InvoiceNumberGenerator
         String inv1 = invoiceNumberGenerator.next();

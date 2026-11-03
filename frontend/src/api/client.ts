@@ -31,6 +31,11 @@ import {
   ApiErrorResponse,
   AttendanceRegisterResponse,
   TrainerRegisterEntry,
+  GymClass,
+  ClassSchedule,
+  BookClassResponse,
+  ClassBooking,
+  ClassRoster,
 } from '../types';
 
 /*
@@ -589,6 +594,55 @@ export const monitoringApi = {
 export const dashboardApi = {
   getStats: async (): Promise<DashboardStats> => {
     const res = await api.get<DashboardStats>('/dashboard/stats');
+    return res.data;
+  },
+};
+
+export const classApi = {
+  getAllClasses: async (): Promise<GymClass[]> => {
+    const res = await api.get<GymClass[]>('/classes');
+    return res.data;
+  },
+  createClass: async (payload: {
+    name: string;
+    description?: string;
+    category: string;
+    defaultCapacity: number;
+    defaultDurationMinutes: number;
+  }): Promise<GymClass> => {
+    const res = await api.post<GymClass>('/classes', payload);
+    return res.data;
+  },
+  getUpcomingSchedules: async (from?: string, to?: string): Promise<ClassSchedule[]> => {
+    const res = await api.get<ClassSchedule[]>('/classes/schedules', {
+      params: { from, to },
+    });
+    return res.data;
+  },
+  createSchedule: async (payload: {
+    gymClassId: string;
+    trainerId: string;
+    room?: string;
+    startTime: string;
+    endTime: string;
+    capacity: number;
+  }): Promise<ClassSchedule> => {
+    const res = await api.post<ClassSchedule>('/classes/schedules', payload);
+    return res.data;
+  },
+  bookClass: async (scheduleId: string): Promise<BookClassResponse> => {
+    const res = await api.post<BookClassResponse>(`/classes/schedules/${scheduleId}/book`);
+    return res.data;
+  },
+  cancelBooking: async (bookingId: string): Promise<void> => {
+    await api.post(`/classes/bookings/${bookingId}/cancel`);
+  },
+  getMyBookings: async (): Promise<ClassBooking[]> => {
+    const res = await api.get<ClassBooking[]>('/classes/my-bookings');
+    return res.data;
+  },
+  getScheduleRoster: async (scheduleId: string): Promise<ClassRoster> => {
+    const res = await api.get<ClassRoster>(`/classes/schedules/${scheduleId}/roster`);
     return res.data;
   },
 };
