@@ -16,5 +16,6 @@ public interface CheckInRepository extends JpaRepository<CheckIn, UUID> {
     List<CheckIn> findByCheckInTimeBetweenOrderByCheckInTimeDesc(LocalDateTime start, LocalDateTime end);
     long countByCheckInTimeBetween(LocalDateTime start, LocalDateTime end);
     long countByMemberProfileId(UUID memberProfileId);
+    long countByMemberProfileIdAndCheckInTimeBetween(UUID memberProfileId, LocalDateTime start, LocalDateTime end);
     boolean existsByMemberProfileIdAndCheckInTimeAfter(UUID memberProfileId, LocalDateTime after);
 }

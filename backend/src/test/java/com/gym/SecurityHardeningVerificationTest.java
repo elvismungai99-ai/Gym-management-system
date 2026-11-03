@@ -15,6 +15,10 @@ import com.gym.service.*;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import jakarta.servlet.FilterChain;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -25,6 +29,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -38,47 +43,18 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * Phase 3 verification suite: penetration-style checks for every hardening fix
+ * Phase 3 JUnit 5 verification suite: penetration-style checks for every hardening fix
  * (privilege escalation, IDOR, payment bypass, webhook forgery, session theft,
  * enumeration, information disclosure, check-in access control).
  */
-public class SecurityHardeningVerificationRunner {
+@DisplayName("Phase 3: Security Hardening Verification")
+class SecurityHardeningVerificationTest {
 
     private static final String JWT_SECRET = "404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970";
 
-    private static int passedTests = 0;
-    private static int failedTests = 0;
-
-    public static void main(String[] args) {
-        System.out.println("==================================================");
-        System.out.println("  RUNNING PHASE 3 SECURITY HARDENING TEST SUITE   ");
-        System.out.println("==================================================");
-
-        run("Privilege escalation via /auth/staff", SecurityHardeningVerificationRunner::testStaffCreationPrivilegeEscalationBlocked);
-        run("Account enumeration", SecurityHardeningVerificationRunner::testAccountEnumerationResistance);
-        run("Refresh token rotation & reuse detection", SecurityHardeningVerificationRunner::testRefreshTokenRotationAndReuseDetection);
-        run("JWT issuer & token id", SecurityHardeningVerificationRunner::testJwtIssuerEnforcementAndTokenIds);
-        run("Subscription & invoice IDOR", SecurityHardeningVerificationRunner::testSubscriptionAndInvoiceIdorPrevention);
-        run("Check-in access control", SecurityHardeningVerificationRunner::testCheckInAccessEnforcementAndOverride);
-        run("Client IP spoofing", SecurityHardeningVerificationRunner::testClientIpResolverIgnoresSpoofedHeaders);
-        run("Startup secret validation", SecurityHardeningVerificationRunner::testProductionSecurityValidator);
-        run("Information disclosure", SecurityHardeningVerificationRunner::testInformationDisclosurePrevention);
-        run("Request size limit", SecurityHardeningVerificationRunner::testRequestSizeLimitFilter);
-
-        System.out.println("==================================================");
-        System.out.printf("  TEST RESULTS: %d PASSED, %d FAILED\n", passedTests, failedTests);
-        System.out.println("==================================================");
-
-        if (failedTests > 0) {
-            System.exit(1);
-        }
-    }
-
-    // ------------------------------------------------------------------------------
-    // 1. Privilege escalation
-    // ------------------------------------------------------------------------------
-
-    private static void testStaffCreationPrivilegeEscalationBlocked() {
+    @Test
+    @DisplayName("Privilege escalation via /auth/staff blocked")
+    void testStaffCreationPrivilegeEscalationBlocked() {
         Fixture f = new Fixture();
         User admin = user("admin@gym.com", Role.ROLE_ADMIN);
         User superAdmin = user("root@gym.com", Role.ROLE_SUPER_ADMIN);
@@ -104,6 +80,10 @@ public class SecurityHardeningVerificationRunner {
                 () -> f.authService.registerStaff(staffRequest("m@gym.com", Role.ROLE_MEMBER), "admin@gym.com"),
                 "Escalation: staff endpoint refuses ROLE_MEMBER accounts");
 
+        assertThrows(AccessDeniedException.class,
+                () -> f.authService.registerStaff(staffRequest("coach-by-root@gym.com", Role.ROLE_TRAINER), "root@gym.com"),
+                "Escalation: SUPER_ADMIN can ONLY create/authorize ADMIN (Front Office), not TRAINER");
+
         UserDto trainer = f.authService.registerStaff(staffRequest("coach@gym.com", Role.ROLE_TRAINER), "admin@gym.com");
         assertTrue(trainer.getRole() == Role.ROLE_TRAINER, "Escalation: ADMIN can still create TRAINER accounts");
 
@@ -111,11 +91,9 @@ public class SecurityHardeningVerificationRunner {
         assertTrue(newAdmin.getRole() == Role.ROLE_ADMIN, "Escalation: SUPER_ADMIN can create ADMIN accounts");
     }
 
-    // ------------------------------------------------------------------------------
-    // 2. Enumeration
-    // ------------------------------------------------------------------------------
-
-    private static void testAccountEnumerationResistance() {
+    @Test
+    @DisplayName("Account enumeration resistance on login and resend-verification")
+    void testAccountEnumerationResistance() {
         Fixture f = new Fixture();
         PasswordEncoder spyEncoder = f.encoder;
         when(f.userRepo.findByEmail("ghost@gym.com")).thenReturn(Optional.empty());
@@ -126,33 +104,20 @@ public class SecurityHardeningVerificationRunner {
         verify(spyEncoder, atLeastOnce()).matches(eq("Whatever123"), anyString());
         assertTrue(true, "Enumeration: unknown email still performs a BCrypt comparison (timing equalised)");
 
-        boolean noError = true;
-        try {
-            f.authService.resendVerification("ghost@gym.com");
-        } catch (Exception e) {
-            noError = false;
-        }
-        assertTrue(noError, "Enumeration: resend-verification for unknown email returns silently");
+        assertNoThrow(() -> f.authService.resendVerification("ghost@gym.com"),
+                "Enumeration: resend-verification for unknown email returns silently");
 
         User verified = user("verified@gym.com", Role.ROLE_MEMBER);
         verified.setEmailVerified(true);
         when(f.userRepo.findByEmail("verified@gym.com")).thenReturn(Optional.of(verified));
-        noError = true;
-        try {
-            f.authService.resendVerification("verified@gym.com");
-        } catch (Exception e) {
-            noError = false;
-        }
-        assertTrue(noError, "Enumeration: resend-verification for verified account returns silently");
+        assertNoThrow(() -> f.authService.resendVerification("verified@gym.com"),
+                "Enumeration: resend-verification for verified account returns silently");
         verify(f.emailService, never()).sendEmailVerification(anyString(), anyString());
-        assertTrue(true, "Enumeration: no verification email sent for unknown/verified accounts");
     }
 
-    // ------------------------------------------------------------------------------
-    // 3. Refresh token rotation
-    // ------------------------------------------------------------------------------
-
-    private static void testRefreshTokenRotationAndReuseDetection() {
+    @Test
+    @DisplayName("Refresh token rotation and stolen-token reuse detection")
+    void testRefreshTokenRotationAndReuseDetection() {
         JwtUtils jwtUtils = jwtUtils();
         RefreshTokenRepository repo = mock(RefreshTokenRepository.class);
         UserRepository userRepo = mock(UserRepository.class);
@@ -180,27 +145,25 @@ public class SecurityHardeningVerificationRunner {
         assertTrue(consumed.isRevoked() && RefreshTokenService.REASON_ROTATED.equals(consumed.getRevokeReason()),
                 "Rotation: presented token is consumed (marked ROTATED)");
 
-        // Within grace window a concurrent tab may present it once more
         RefreshToken graceAccepted = service.consume(first.token());
         assertTrue(graceAccepted.getFamilyId().equals(first.familyId()), "Rotation: concurrent refresh inside grace window is tolerated");
 
-        // Simulate the token being replayed later (stolen copy)
         consumed.setRevokedAt(LocalDateTime.now().minusMinutes(5));
         long versionBefore = member.getTokenVersion();
         assertThrows(BadCredentialsException.class, () -> service.consume(first.token()),
                 "Reuse: replaying a rotated token after the grace window is rejected");
         verify(repo).revokeFamily(eq(first.familyId()), any(), eq(RefreshTokenService.REASON_REUSE_DETECTED));
-        assertTrue(true, "Reuse: entire token family is revoked on replay");
         assertTrue(member.getTokenVersion() == versionBefore + 1, "Reuse: token version bumped, killing all access tokens");
         verify(audit).log(eq("REFRESH_TOKEN_REUSE_DETECTED"), any(), any(), any(), any(), any());
-        assertTrue(true, "Reuse: incident written to audit log");
 
         String unregistered = jwtUtils.generateRefreshToken(principal, member.getTokenVersion());
         assertThrows(BadCredentialsException.class, () -> service.consume(unregistered),
                 "Rotation: validly signed but unregistered refresh token is rejected");
     }
 
-    private static void testJwtIssuerEnforcementAndTokenIds() {
+    @Test
+    @DisplayName("JWT issuer enforcement and token IDs")
+    void testJwtIssuerEnforcementAndTokenIds() {
         JwtUtils jwtUtils = jwtUtils();
         UserPrincipal principal = UserPrincipal.create(user("iss@gym.com", Role.ROLE_MEMBER));
 
@@ -225,11 +188,9 @@ public class SecurityHardeningVerificationRunner {
         assertTrue(!jwtUtils.validateJwtToken(noIssuer), "JWT: token without issuer rejected");
     }
 
-    // ------------------------------------------------------------------------------
-    // 4. IDOR
-    // ------------------------------------------------------------------------------
-
-    private static void testSubscriptionAndInvoiceIdorPrevention() {
+    @Test
+    @DisplayName("Subscription and invoice IDOR prevention")
+    void testSubscriptionAndInvoiceIdorPrevention() {
         MemberProfileRepository profileRepo = mock(MemberProfileRepository.class);
         MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
         InvoiceRepository invoiceRepo = mock(InvoiceRepository.class);
@@ -255,13 +216,16 @@ public class SecurityHardeningVerificationRunner {
         assertTrue(security.canAccessInvoice(admin, invId), "IDOR: admin can download any invoice");
     }
 
-    private static void testCheckInAccessEnforcementAndOverride() {
+    @Test
+    @DisplayName("Front-desk check-in access enforcement, duplicate scan protection, and admin override")
+    void testCheckInAccessEnforcementAndOverride() {
         MemberProfileRepository profileRepo = mock(MemberProfileRepository.class);
         MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
         CheckInRepository checkInRepo = mock(CheckInRepository.class);
+        TrainerCheckInRepository trainerCheckInRepo = mock(TrainerCheckInRepository.class);
         UserRepository userRepo = mock(UserRepository.class);
         AuditService audit = mock(AuditService.class);
-        CheckInService service = new CheckInService(profileRepo, subRepo, checkInRepo, userRepo, audit);
+        CheckInService service = new CheckInService(profileRepo, subRepo, checkInRepo, trainerCheckInRepo, userRepo, audit);
 
         User admin = user("admin@gym.com", Role.ROLE_ADMIN);
         User trainer = user("coach@gym.com", Role.ROLE_TRAINER);
@@ -289,9 +253,7 @@ public class SecurityHardeningVerificationRunner {
         assertTrue(denied != null && "EXPIRED".equals(denied.getDetails().get("subscriptionStatus")), "Check-in: denial reports EXPIRED status");
         assertTrue(denied != null && Boolean.FALSE.equals(denied.getDetails().get("canOverride")), "Check-in: trainer is told they cannot override");
         verify(checkInRepo, never()).saveAndFlush(any());
-        assertTrue(true, "Check-in: no attendance row written for denied entry");
         verify(audit).log(eq("CHECK_IN_DENIED"), any(), any(), any(), any(), any());
-        assertTrue(true, "Check-in: denial written to audit log");
 
         CheckInRequest trainerOverride = new CheckInRequest(expired.getId(), null);
         trainerOverride.setOverride(true);
@@ -311,7 +273,6 @@ public class SecurityHardeningVerificationRunner {
         assertTrue(overridden.isAccessOverride() && "Paid cash, renewal processing".equals(overridden.getOverrideReason()),
                 "Check-in: admin override admits member and records reason");
         verify(audit).log(eq("CHECK_IN_OVERRIDE"), any(), any(), any(), any(), any());
-        assertTrue(true, "Check-in: override written to audit log");
 
         // Active member with renewal chained in the future
         MemberProfile active = profile(user("fit@gym.com", Role.ROLE_MEMBER));
@@ -360,11 +321,9 @@ public class SecurityHardeningVerificationRunner {
                 "Check-in: unknown member yields 404-mapped ResourceNotFoundException");
     }
 
-    // ------------------------------------------------------------------------------
-    // 8. Infrastructure
-    // ------------------------------------------------------------------------------
-
-    private static void testClientIpResolverIgnoresSpoofedHeaders() {
+    @Test
+    @DisplayName("ClientIpResolver ignores spoofed X-Forwarded-For headers from untrusted peers")
+    void testClientIpResolverIgnoresSpoofedHeaders() {
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.setRemoteAddr("203.0.113.9");
         req.addHeader("X-Forwarded-For", "1.2.3.4");
@@ -389,7 +348,9 @@ public class SecurityHardeningVerificationRunner {
                 "IP: proxy outside trusted CIDR is not believed");
     }
 
-    private static void testProductionSecurityValidator() {
+    @Test
+    @DisplayName("ProductionSecurityValidator startup secret and configuration checks")
+    void testProductionSecurityValidator() {
         ProductionSecurityValidator prodDefaults = validator(profileEnv("postgres"),
                 JWT_SECRET, "https://gym.example.com", true);
         assertThrows(IllegalStateException.class, prodDefaults::validate, "Startup: production refuses to boot with the default JWT secret");
@@ -422,7 +383,9 @@ public class SecurityHardeningVerificationRunner {
         assertNoThrow(dev::validate, "Startup: dev profile only warns about demo secrets");
     }
 
-    private static void testInformationDisclosurePrevention() throws Exception {
+    @Test
+    @DisplayName("Information disclosure prevention in JSON serialization and GlobalExceptionHandler")
+    void testInformationDisclosurePrevention() throws Exception {
         ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
         User u = user("leak@gym.com", Role.ROLE_MEMBER);
         u.setPassword("$2a$12$secretHashValue");
@@ -450,7 +413,9 @@ public class SecurityHardeningVerificationRunner {
                 "Disclosure: malformed JSON errors hide parser internals");
     }
 
-    private static void testRequestSizeLimitFilter() throws Exception {
+    @Test
+    @DisplayName("RequestSizeLimitFilter DoS protection")
+    void testRequestSizeLimitFilter() throws Exception {
         RequestSizeLimitFilter filter = new RequestSizeLimitFilter(1024);
         FilterChain chain = mock(FilterChain.class);
 
@@ -472,11 +437,10 @@ public class SecurityHardeningVerificationRunner {
     // Helpers
     // ------------------------------------------------------------------------------
 
-    /** Shared mocks for AuthService scenarios. */
     private static final class Fixture {
         final UserRepository userRepo = mock(UserRepository.class);
         final EmailService emailService = mock(EmailService.class);
-        final PasswordEncoder encoder = spy(new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder(4));
+        final PasswordEncoder encoder = spy(new BCryptPasswordEncoder(4));
         final AuthService authService = new AuthService(
                 mock(AuthenticationManager.class), userRepo, mock(MemberProfileRepository.class),
                 mock(StaffInvitationRepository.class), mock(VerificationTokenRepository.class),
@@ -542,55 +506,16 @@ public class SecurityHardeningVerificationRunner {
         return new UsernamePasswordAuthenticationToken(email, null, List.of(new SimpleGrantedAuthority(role)));
     }
 
-    @FunctionalInterface
-    private interface ThrowingRunnable {
-        void run() throws Exception;
+    private static <T extends Throwable> T assertThrows(Class<T> type, Executable action, String testName) {
+        return Assertions.assertThrows(type, action, testName);
     }
 
-    private static void run(String name, ThrowingRunnable test) {
-        try {
-            test.run();
-        } catch (Throwable t) {
-            System.err.println(" [FAIL] " + name + " crashed: " + t);
-            t.printStackTrace();
-            failedTests++;
-        }
-    }
-
-    private static <T extends Throwable> T assertThrows(Class<T> type, ThrowingRunnable action, String testName) {
-        try {
-            action.run();
-        } catch (Throwable t) {
-            if (type.isInstance(t)) {
-                assertTrue(true, testName);
-                return type.cast(t);
-            }
-            System.err.println(" [FAIL] " + testName + " (threw " + t.getClass().getSimpleName() + ": " + t.getMessage() + ")");
-            failedTests++;
-            return null;
-        }
-        System.err.println(" [FAIL] " + testName + " (nothing thrown)");
-        failedTests++;
-        return null;
-    }
-
-    private static void assertNoThrow(ThrowingRunnable action, String testName) {
-        try {
-            action.run();
-            assertTrue(true, testName);
-        } catch (Throwable t) {
-            System.err.println(" [FAIL] " + testName + " (threw " + t.getMessage() + ")");
-            failedTests++;
-        }
+    private static void assertNoThrow(Executable action, String testName) {
+        Assertions.assertDoesNotThrow(action, testName);
     }
 
     private static void assertTrue(boolean condition, String testName) {
-        if (condition) {
-            System.out.println(" [PASS] " + testName);
-            passedTests++;
-        } else {
-            System.err.println(" [FAIL] " + testName);
-            failedTests++;
-        }
+        Assertions.assertTrue(condition, testName);
     }
 }
+

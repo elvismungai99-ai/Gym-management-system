@@ -9,6 +9,7 @@ import com.gym.repository.MemberProfileRepository;
 import com.gym.repository.UserRepository;
 import com.gym.repository.WorkoutRoutineRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -34,6 +35,16 @@ public class WorkoutService {
     }
 
     public ExerciseDto createExercise(ExerciseDto dto) {
+        return createExercise(dto, null);
+    }
+
+    public ExerciseDto createExercise(ExerciseDto dto, String staffEmail) {
+        if (staffEmail != null) {
+            User user = userRepository.findByEmail(staffEmail).orElse(null);
+            if (user == null || user.getRole() != Role.ROLE_TRAINER) {
+                throw new AccessDeniedException("Only Trainers (ROLE_TRAINER) can add exercises to the workout library.");
+            }
+        }
         Exercise exercise = Exercise.builder()
                 .name(dto.getName())
                 .muscleGroup(dto.getMuscleGroup())
@@ -48,13 +59,13 @@ public class WorkoutService {
 
     @Transactional
     public RoutineResponse createRoutine(CreateRoutineRequest request, String trainerEmail) {
+        User trainer = trainerEmail != null ? userRepository.findByEmail(trainerEmail).orElse(null) : null;
+        if (trainer == null || trainer.getRole() != Role.ROLE_TRAINER) {
+            throw new AccessDeniedException("Only Trainers (ROLE_TRAINER) can create and assign workout routines. Super Admin and Front Office Admin cannot create workout routines.");
+        }
+
         MemberProfile profile = memberProfileRepository.findById(request.getMemberProfileId())
                 .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
-
-        User trainer = null;
-        if (trainerEmail != null) {
-            trainer = userRepository.findByEmail(trainerEmail).orElse(null);
-        }
 
         WorkoutRoutine routine = WorkoutRoutine.builder()
                 .memberProfile(profile)

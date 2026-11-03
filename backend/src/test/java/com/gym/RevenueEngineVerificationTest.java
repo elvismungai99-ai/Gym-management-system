@@ -4,65 +4,42 @@ import com.gym.dto.BillingDTOs.*;
 import com.gym.entity.*;
 import com.gym.repository.*;
 import com.gym.service.*;
-import org.springframework.test.util.ReflectionTestUtils;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.util.*;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
-public class RevenueEngineVerificationRunner {
-
-    private static int passedTests = 0;
-    private static int failedTests = 0;
-
-    public static void main(String[] args) {
-        System.out.println("==================================================");
-        System.out.println("  RUNNING PHASE 2 REVENUE ENGINE TEST SUITE       ");
-        System.out.println("==================================================");
-
-        testSubscriptionLifecycleFreezeAndUnfreeze();
-        testSubscriptionCancellation();
-        testProrationCalculationOnUpgrade();
-        testPdfInvoiceGeneration();
-
-        System.out.println("==================================================");
-        System.out.printf("  TEST RESULTS: %d PASSED, %d FAILED\n", passedTests, failedTests);
-        System.out.println("==================================================");
-
-        if (failedTests > 0) {
-            System.exit(1);
-        }
-    }
+/**
+ * Phase 2 JUnit 5 verification suite: Revenue Engine (26 checks across 4 tests).
+ */
+@DisplayName("Phase 2: Revenue Engine Verification")
+class RevenueEngineVerificationTest {
 
     private static void assertEquals(Object expected, Object actual, String testName) {
-        if (Objects.equals(expected, actual)) {
-            passedTests++;
-            System.out.printf("  [PASS] %s\n", testName);
-        } else {
-            failedTests++;
-            System.err.printf("  [FAIL] %s - Expected: '%s', Actual: '%s'\n", testName, expected, actual);
-        }
+        Assertions.assertEquals(expected, actual, testName);
     }
 
     private static void assertTrue(boolean condition, String testName) {
-        if (condition) {
-            passedTests++;
-            System.out.printf("  [PASS] %s\n", testName);
-        } else {
-            failedTests++;
-            System.err.printf("  [FAIL] %s - Expected true, got false\n", testName);
-        }
+        Assertions.assertTrue(condition, testName);
     }
 
-    private static void testSubscriptionLifecycleFreezeAndUnfreeze() {
-        System.out.println("\n[2] Subscription Lifecycle: Freeze and Unfreeze (Days Preserved)");
-
+    @Test
+    @DisplayName("Subscription lifecycle: freeze and unfreeze preserves days")
+    void testSubscriptionLifecycleFreezeAndUnfreeze() {
         MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
         MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
         PaymentRepository payRepo = mock(PaymentRepository.class);
@@ -116,12 +93,12 @@ public class RevenueEngineVerificationRunner {
         SubscriptionResponse unfreezeRes = service.unfreezeSubscription(subId, "staff@gym.com");
         assertEquals(SubscriptionStatus.ACTIVE, unfreezeRes.getStatus(), "Subscription restored to ACTIVE");
         assertTrue(unfreezeRes.getEndDate().isAfter(originalEndDate), "End date extended by days frozen");
-        assertEquals(5L, java.time.temporal.ChronoUnit.DAYS.between(originalEndDate, unfreezeRes.getEndDate()), "Extended by exact 5 days frozen");
+        assertEquals(5L, ChronoUnit.DAYS.between(originalEndDate, unfreezeRes.getEndDate()), "Extended by exact 5 days frozen");
     }
 
-    private static void testSubscriptionCancellation() {
-        System.out.println("\n[3] Subscription Cancellation: Immediate vs At Period End");
-
+    @Test
+    @DisplayName("Subscription cancellation: immediate vs at period end")
+    void testSubscriptionCancellation() {
         MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
         MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
         PaymentRepository payRepo = mock(PaymentRepository.class);
@@ -171,9 +148,9 @@ public class RevenueEngineVerificationRunner {
         assertEquals(SubscriptionStatus.CANCELLED, immRes.getStatus(), "Immediately cancelled transitions to CANCELLED");
     }
 
-    private static void testProrationCalculationOnUpgrade() {
-        System.out.println("\n[4] Mathematical Proration Engine on Plan Upgrade");
-
+    @Test
+    @DisplayName("Mathematical proration engine on plan upgrade")
+    void testProrationCalculationOnUpgrade() {
         MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
         MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
         PaymentRepository payRepo = mock(PaymentRepository.class);
@@ -188,7 +165,6 @@ public class RevenueEngineVerificationRunner {
         UUID oldPlanId = UUID.randomUUID();
         UUID newPlanId = UUID.randomUUID();
 
-        // Old Plan: $60 for 30 days = $2.00/day
         MembershipPlan oldPlan = MembershipPlan.builder()
                 .id(oldPlanId)
                 .name("Standard Fitness")
@@ -196,7 +172,6 @@ public class RevenueEngineVerificationRunner {
                 .durationDays(30)
                 .build();
 
-        // New Plan: $120 for 30 days
         MembershipPlan newPlan = MembershipPlan.builder()
                 .id(newPlanId)
                 .name("VIP Pro Elite")
@@ -204,7 +179,6 @@ public class RevenueEngineVerificationRunner {
                 .durationDays(30)
                 .build();
 
-        // Member is 10 days in, 20 days remaining => 20 days * $2.00/day = $40.00 unused credit!
         LocalDate start = LocalDate.now().minusDays(10);
         LocalDate end = LocalDate.now().plusDays(20);
 
@@ -230,7 +204,6 @@ public class RevenueEngineVerificationRunner {
         assertEquals(20, preview.getRemainingDays(), "Remaining days calculated accurately");
         assertEquals(new BigDecimal("2.00"), preview.getDailyRate(), "Daily rate is $2.00");
         assertEquals(new BigDecimal("40.00"), preview.getUnusedCredit(), "Unused credit calculated as $40.00");
-        // Net charge today = $120.00 - $40.00 = $80.00
         assertEquals(new BigDecimal("80.00"), preview.getNetChargeToday(), "Net charge today is exactly $80.00");
 
         // Fractional credit is rounded so the member pays whole shillings (M-Pesa/cash)
@@ -238,7 +211,6 @@ public class RevenueEngineVerificationRunner {
         when(planRepo.findById(oddPlan.getId())).thenReturn(Optional.of(oddPlan));
         sub.setPlan(MembershipPlan.builder().id(oldPlanId).name("Third").price(new BigDecimal("70.00")).durationDays(30).build());
         ProrationPreviewResponse odd = service.previewProration(subId, oddPlan.getId());
-        // 70/30 = 2.3333/day * 20 = 46.67 credit -> 100 - 46.67 = 53.33 -> rounded up to 54
         assertEquals(new BigDecimal("54.00"), odd.getNetChargeToday(), "Net charge rounded up to whole shillings (KES 54)");
         sub.setPlan(oldPlan);
 
@@ -246,7 +218,10 @@ public class RevenueEngineVerificationRunner {
         when(payRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(subRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
         List<Invoice> savedInvoices = new ArrayList<>();
-        when(invRepo.save(any())).thenAnswer(inv -> { savedInvoices.add(inv.getArgument(0)); return inv.getArgument(0); });
+        when(invRepo.save(any())).thenAnswer(inv -> {
+            savedInvoices.add(inv.getArgument(0));
+            return inv.getArgument(0);
+        });
         Payment cash = service.applyUpgrade(sub, newPlan, preview.getNetChargeToday(), PaymentMethod.CASH, null, "admin@test.com");
         assertTrue(cash != null && cash.getPaymentMethod() == PaymentMethod.CASH && "KES".equals(cash.getCurrency()), "Cash upgrade payment recorded in KES");
         assertTrue(sub.getPlan() == newPlan && sub.getStatus() == SubscriptionStatus.ACTIVE, "Subscription moved to the new plan");
@@ -254,9 +229,9 @@ public class RevenueEngineVerificationRunner {
                 "Invoice itemises the unused-days credit");
     }
 
-    private static void testPdfInvoiceGeneration() {
-        System.out.println("\n[8] Pure Java PDF Invoice Generation");
-
+    @Test
+    @DisplayName("Pure Java PDF invoice generation")
+    void testPdfInvoiceGeneration() throws IOException {
         PdfInvoiceGenerator generator = new PdfInvoiceGenerator();
 
         User user = User.builder().id(UUID.randomUUID()).email("pdftester@example.com").firstName("Alex").lastName("Taylor").build();
@@ -279,7 +254,7 @@ public class RevenueEngineVerificationRunner {
                 .subscription(sub)
                 .subtotal(new BigDecimal("499.00"))
                 .totalAmount(new BigDecimal("499.00"))
-                .currency("USD")
+                .currency("KES")
                 .status(InvoiceStatus.PAID)
                 .issueDate(LocalDateTime.now())
                 .paidAt(LocalDateTime.now())
@@ -294,24 +269,18 @@ public class RevenueEngineVerificationRunner {
                 )))
                 .build();
 
-        try {
-            byte[] pdfBytes = generator.generateInvoicePdf(invoice);
-            assertTrue(pdfBytes != null && pdfBytes.length > 500, "PDF byte array generated with content");
+        byte[] pdfBytes = generator.generateInvoicePdf(invoice);
+        assertTrue(pdfBytes != null && pdfBytes.length > 500, "PDF byte array generated with content");
 
-            String pdfHeader = new String(pdfBytes, 0, 8, StandardCharsets.UTF_8);
-            assertTrue(pdfHeader.startsWith("%PDF-1.4"), "Valid PDF-1.4 header format");
+        String pdfHeader = new String(pdfBytes, 0, 8, StandardCharsets.UTF_8);
+        assertTrue(pdfHeader.startsWith("%PDF-1.4"), "Valid PDF-1.4 header format");
 
-            String pdfContent = new String(pdfBytes, StandardCharsets.UTF_8);
-            assertTrue(pdfContent.contains("xref"), "PDF contains cross-reference table");
-            assertTrue(pdfContent.contains("%%EOF"), "PDF terminates with standard %%EOF");
-            assertTrue(pdfContent.contains("PULSE GYM & FITNESS"), "PDF contains branded gym title");
-            assertTrue(pdfContent.contains("Alex Taylor"), "PDF contains member full name");
-            assertTrue(pdfContent.contains("INV-2026-00042"), "PDF contains invoice number");
-
-        } catch (IOException e) {
-            failedTests++;
-            System.err.println("  [FAIL] testPdfInvoiceGeneration threw IOException: " + e.getMessage());
-        }
+        String pdfContent = new String(pdfBytes, StandardCharsets.UTF_8);
+        assertTrue(pdfContent.contains("xref"), "PDF contains cross-reference table");
+        assertTrue(pdfContent.contains("%%EOF"), "PDF terminates with standard %%EOF");
+        assertTrue(pdfContent.contains("APEXGYM FITNESS"), "PDF contains branded gym title");
+        assertTrue(pdfContent.contains("Alex Taylor"), "PDF contains member full name");
+        assertTrue(pdfContent.contains("INV-2026-00042"), "PDF contains invoice number");
     }
 
     private static InvoiceNumberGenerator invoiceNumbers() {
@@ -320,3 +289,4 @@ public class RevenueEngineVerificationRunner {
         return generator;
     }
 }
+

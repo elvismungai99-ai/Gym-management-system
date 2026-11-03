@@ -1,23 +1,32 @@
 import React, { useState, useEffect } from 'react';
 import { memberApi, workoutApi, getErrorMessage } from '../../api/client';
+import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../components/ui/Toast';
 import { Exercise, WorkoutRoutine, RoutineItem } from '../../types';
-import { Dumbbell, Plus, Trash2, Calendar, Target, CheckCircle } from 'lucide-react';
+import { Dumbbell, Plus, Trash2, Calendar, Target } from 'lucide-react';
 
 export const TrainerWorkoutsPage: React.FC = () => {
   const toast = useToast();
+  const { hasRole } = useAuth();
+  const isTrainer = hasRole(['ROLE_TRAINER']);
   const [members, setMembers] = useState<any[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>('');
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [routines, setRoutines] = useState<WorkoutRoutine[]>([]);
   const [isCreatingRoutine, setIsCreatingRoutine] = useState(false);
+  const [isCreatingExercise, setIsCreatingExercise] = useState(false);
+
+  // Exercise Creation Form State
+  const [newExName, setNewExName] = useState('');
+  const [newExMuscleGroup, setNewExMuscleGroup] = useState('');
+  const [newExEquipment, setNewExEquipment] = useState('');
+  const [newExInstructions, setNewExInstructions] = useState('');
 
   // Routine Form State
   const [routineTitle, setRoutineTitle] = useState('');
   const [dayOfWeek, setDayOfWeek] = useState('MONDAY');
   const [routineNotes, setRoutineNotes] = useState('');
   const [routineItems, setRoutineItems] = useState<RoutineItem[]>([]);
-  const [feedback, setFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     loadInitialData();
@@ -54,6 +63,28 @@ export const TrainerWorkoutsPage: React.FC = () => {
     }
   };
 
+  const handleCreateExercise = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newExName.trim() || !newExMuscleGroup.trim()) return;
+    try {
+      const created = await workoutApi.createExercise({
+        name: newExName.trim(),
+        muscleGroup: newExMuscleGroup.trim().toUpperCase(),
+        equipment: newExEquipment.trim() || undefined,
+        instructions: newExInstructions.trim() || undefined,
+      });
+      setExercises([...exercises, created]);
+      setNewExName('');
+      setNewExMuscleGroup('');
+      setNewExEquipment('');
+      setNewExInstructions('');
+      setIsCreatingExercise(false);
+      toast.success('Exercise added to library');
+    } catch (err) {
+      toast.error('Failed to add exercise', getErrorMessage(err));
+    }
+  };
+
   const handleAddExerciseToRoutine = (exercise: Exercise) => {
     const newItem: RoutineItem = {
       exerciseId: exercise.id,
@@ -61,7 +92,7 @@ export const TrainerWorkoutsPage: React.FC = () => {
       muscleGroup: exercise.muscleGroup,
       sets: 3,
       targetReps: 10,
-      targetWeightKg: 40,
+      targetWeightKg: undefined,
       restSeconds: 60,
     };
     setRoutineItems([...routineItems, newItem]);
@@ -89,13 +120,12 @@ export const TrainerWorkoutsPage: React.FC = () => {
         notes: routineNotes,
         items: routineItems,
       });
-      setFeedback('Workout routine assigned successfully!');
+      toast.success('Workout routine assigned', `"${routineTitle}" assigned for ${dayOfWeek}.`);
       setIsCreatingRoutine(false);
       setRoutineTitle('');
       setRoutineNotes('');
       setRoutineItems([]);
       loadMemberRoutines(selectedMemberId);
-      setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
       toast.error('Failed to save routine', getErrorMessage(err));
     }
@@ -129,13 +159,6 @@ export const TrainerWorkoutsPage: React.FC = () => {
         </div>
       </div>
 
-      {feedback && (
-        <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center space-x-2">
-          <CheckCircle className="w-5 h-5 text-emerald-400" />
-          <span>{feedback}</span>
-        </div>
-      )}
-
       {/* Routine Assignment Actions */}
       <div className="flex justify-between items-center">
         <h2 className="text-lg font-bold text-white flex items-center space-x-2">
@@ -144,17 +167,19 @@ export const TrainerWorkoutsPage: React.FC = () => {
             {routines.length} Active
           </span>
         </h2>
-        <button
-          onClick={() => setIsCreatingRoutine(!isCreatingRoutine)}
-          className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center space-x-2 shadow-lg shadow-blue-600/25 transition-all"
-        >
-          <Plus className="w-4 h-4" />
-          <span>{isCreatingRoutine ? 'Cancel Builder' : 'Create New Routine'}</span>
-        </button>
+        {isTrainer && (
+          <button
+            onClick={() => setIsCreatingRoutine(!isCreatingRoutine)}
+            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center space-x-2 shadow-lg shadow-blue-600/25 transition-all"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{isCreatingRoutine ? 'Cancel Builder' : 'Create New Routine'}</span>
+          </button>
+        )}
       </div>
 
       {/* Routine Builder Drawer/Section */}
-      {isCreatingRoutine && (
+      {isTrainer && isCreatingRoutine && (
         <div className="glass-panel p-6 rounded-3xl border border-blue-500/30 shadow-2xl space-y-6 animate-fadeIn">
           <h3 className="text-base font-bold text-white flex items-center space-x-2">
             <Target className="w-5 h-5 text-blue-400" />
@@ -200,22 +225,85 @@ export const TrainerWorkoutsPage: React.FC = () => {
 
           {/* Exercise Selector Buttons */}
           <div>
-            <label className="block text-xs font-semibold text-slate-400 mb-2">
-              Select Exercises to Add to Routine:
-            </label>
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-xs font-semibold text-slate-400">
+                Select Exercises to Add to Routine ({exercises.length} in library):
+              </label>
+              <button
+                type="button"
+                onClick={() => setIsCreatingExercise(!isCreatingExercise)}
+                className="text-xs font-semibold text-blue-400 hover:text-blue-300 flex items-center space-x-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isCreatingExercise ? 'Cancel New Exercise' : 'Add Exercise to Library'}</span>
+              </button>
+            </div>
+
+            {isCreatingExercise && (
+              <form
+                onSubmit={handleCreateExercise}
+                className="mb-4 p-4 rounded-2xl bg-slate-900/80 border border-slate-700/80 grid grid-cols-1 md:grid-cols-4 gap-3"
+              >
+                <input
+                  type="text"
+                  required
+                  value={newExName}
+                  onChange={(e) => setNewExName(e.target.value)}
+                  placeholder="Exercise name (e.g. Squat)"
+                  className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-blue-500"
+                />
+                <input
+                  type="text"
+                  required
+                  value={newExMuscleGroup}
+                  onChange={(e) => setNewExMuscleGroup(e.target.value)}
+                  placeholder="Muscle group (e.g. LEGS)"
+                  className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-blue-500"
+                />
+                <input
+                  type="text"
+                  value={newExEquipment}
+                  onChange={(e) => setNewExEquipment(e.target.value)}
+                  placeholder="Equipment (optional)"
+                  className="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-blue-500"
+                />
+                <div className="flex items-center space-x-2">
+                  <input
+                    type="text"
+                    value={newExInstructions}
+                    onChange={(e) => setNewExInstructions(e.target.value)}
+                    placeholder="Instructions (optional)"
+                    className="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-white text-xs focus:outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-semibold whitespace-nowrap"
+                  >
+                    Save
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="flex flex-wrap gap-2">
-              {exercises.map((ex) => (
-                <button
-                  key={ex.id}
-                  type="button"
-                  onClick={() => handleAddExerciseToRoutine(ex)}
-                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 text-xs font-medium flex items-center space-x-1.5 transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5 text-blue-400" />
-                  <span>{ex.name}</span>
-                  <span className="text-[10px] text-slate-500 font-mono">({ex.muscleGroup})</span>
-                </button>
-              ))}
+              {exercises.length === 0 ? (
+                <p className="text-xs text-slate-500 italic">
+                  No exercises in library yet. Click "+ Add Exercise to Library" above to create one.
+                </p>
+              ) : (
+                exercises.map((ex) => (
+                  <button
+                    key={ex.id}
+                    type="button"
+                    onClick={() => handleAddExerciseToRoutine(ex)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 text-xs font-medium flex items-center space-x-1.5 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-blue-400" />
+                    <span>{ex.name}</span>
+                    <span className="text-[10px] text-slate-500 font-mono">({ex.muscleGroup})</span>
+                  </button>
+                ))
+              )}
             </div>
           </div>
 

@@ -27,13 +27,15 @@ public class WorkoutController {
     }
 
     @PostMapping("/exercises")
-    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
-    public ResponseEntity<ExerciseDto> createExercise(@Valid @RequestBody ExerciseDto dto) {
-        return ResponseEntity.ok(workoutService.createExercise(dto));
+    @PreAuthorize("hasRole('TRAINER')")
+    public ResponseEntity<ExerciseDto> createExercise(@Valid @RequestBody ExerciseDto dto,
+                                                      @AuthenticationPrincipal UserDetails userDetails) {
+        String trainerEmail = userDetails != null ? userDetails.getUsername() : null;
+        return ResponseEntity.ok(workoutService.createExercise(dto, trainerEmail));
     }
 
     @PostMapping("/routines")
-    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
+    @PreAuthorize("hasRole('TRAINER')")
     public ResponseEntity<RoutineResponse> createRoutine(@Valid @RequestBody CreateRoutineRequest request,
                                                          @AuthenticationPrincipal UserDetails userDetails) {
         String trainerEmail = userDetails != null ? userDetails.getUsername() : null;

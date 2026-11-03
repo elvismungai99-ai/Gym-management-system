@@ -37,16 +37,31 @@ public class BillingController {
     private final SubscriptionLifecycleService lifecycleService;
     private final MpesaPaymentService mpesaPaymentService;
 
-    // 1. PLANS & OPTIONS
+    // 1. PLANS & OPTIONS (Super Admin sets membership plans and prices)
     @GetMapping("/plans")
     public ResponseEntity<List<MembershipPlan>> getPlans() {
         return ResponseEntity.ok(billingService.getAllPlans());
     }
 
     @PostMapping("/plans")
-    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     public ResponseEntity<MembershipPlan> createPlan(@Valid @RequestBody CreatePlanRequest request) {
         return ResponseEntity.ok(billingService.createPlan(request));
+    }
+
+    @PutMapping("/plans/{id}")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public ResponseEntity<MembershipPlan> updatePlan(
+            @PathVariable UUID id,
+            @Valid @RequestBody UpdatePlanRequest request) {
+        return ResponseEntity.ok(billingService.updatePlan(id, request));
+    }
+
+    @DeleteMapping("/plans/{id}")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public ResponseEntity<Void> deactivatePlan(@PathVariable UUID id) {
+        billingService.deactivatePlan(id);
+        return ResponseEntity.noContent().build();
     }
 
     /** Which payment methods are available (M-Pesa only once Daraja credentials are set). */
@@ -62,6 +77,22 @@ public class BillingController {
             @Valid @RequestBody RecordPaymentRequest request,
             @AuthenticationPrincipal UserDetails userDetails) {
         return ResponseEntity.ok(billingService.recordPayment(request, userDetails.getUsername()));
+    }
+
+    @PostMapping("/payments/cash")
+    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<PaymentResponse> recordCashPayment(
+            @Valid @RequestBody CashPaymentRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(billingService.recordCashPayment(request, userDetails.getUsername()));
+    }
+
+    @PostMapping("/payments/mpesa")
+    @PreAuthorize("hasAnyRole('MEMBER', 'ADMIN', 'SUPER_ADMIN')")
+    public ResponseEntity<PaymentResponse> recordMpesaPayment(
+            @Valid @RequestBody MpesaDirectPaymentRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(billingService.recordMpesaPayment(request, userDetails.getUsername()));
     }
 
     @GetMapping("/payments")
@@ -153,9 +184,9 @@ public class BillingController {
         return ResponseEntity.ok(lifecycleService.previewProration(id, newPlanId));
     }
 
-    /** Plan change paid in cash at the desk. Members upgrade via the M-Pesa prompt instead. */
+    /** Plan change paid in cash. */
     @PostMapping("/subscriptions/{id}/upgrade")
-    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    @PreAuthorize(SUBSCRIPTION_OWNER_OR_STAFF)
     public ResponseEntity<SubscriptionResponse> upgradePlanWithCash(
             @PathVariable UUID id,
             @Valid @RequestBody UpgradePlanRequest request,

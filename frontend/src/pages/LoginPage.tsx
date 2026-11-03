@@ -23,6 +23,7 @@ export const LoginPage: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [selectedRole, setSelectedRole] = useState<Role>('ROLE_MEMBER');
 
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
@@ -123,15 +124,32 @@ export const LoginPage: React.FC = () => {
     setIsLoading(true);
     try {
       signingInRef.current = true;
-      await register({
+      const created = await register({
         email: regEmail.trim(),
         password: regPassword,
         firstName,
         lastName,
         phone: phone || undefined,
+        role: selectedRole,
       });
 
-      navigate('/member', { replace: true });
+      if (created.status === 'PENDING_APPROVAL') {
+        signingInRef.current = false;
+        setLoginEmail(regEmail.trim());
+        setViewMode('login');
+        if (selectedRole === 'ROLE_ADMIN') {
+          setSuccessMessage(
+            'Your Admin / Front Office account has been created and is awaiting authorization from the Super Administrator before you can sign in.'
+          );
+        } else {
+          setSuccessMessage(
+            'Your Trainer account has been created and is awaiting authorization from the Admin / Front Office before you can sign in.'
+          );
+        }
+        return;
+      }
+
+      navigate(homePathFor(created.role), { replace: true });
     } catch (err: any) {
       signingInRef.current = false;
       setError(getErrorMessage(err, 'Registration failed. Please verify your details.'));
@@ -246,7 +264,7 @@ export const LoginPage: React.FC = () => {
                 }`}
               >
                 <UserPlus className="w-4 h-4" />
-                <span>Create Member Account</span>
+                <span>Create Account</span>
               </button>
             </div>
           )}
@@ -514,12 +532,56 @@ export const LoginPage: React.FC = () => {
             </div>
           )}
 
-          {/* 4. MEMBER REGISTRATION VIEW (ROLE HOLE COMPLETELY FIXED) */}
+          {/* 4. ACCOUNT REGISTRATION VIEW WITH ROLE SELECTION & AUTHORIZATION HIERARCHY */}
           {viewMode === 'register' && (
             <form onSubmit={handleRegister} className="space-y-4">
-              <div className="p-3 rounded-xl bg-blue-600/10 border border-blue-500/20 text-[11px] text-blue-300 flex items-center space-x-2">
-                <CheckCircle className="w-4 h-4 text-blue-400 flex-shrink-0" />
-                <span>Creating Member Account for gym check-in, fitness tracking, and workouts.</span>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+                  Choose Account Role
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {[
+                    {
+                      role: 'ROLE_MEMBER' as Role,
+                      title: 'Gym Member',
+                      sub: 'Immediate access',
+                      desc: 'Check-in, workouts & fitness progress',
+                    },
+                    {
+                      role: 'ROLE_TRAINER' as Role,
+                      title: 'Trainer',
+                      sub: 'Authorized by Admin',
+                      desc: 'Workout builder & member coaching',
+                    },
+                    {
+                      role: 'ROLE_ADMIN' as Role,
+                      title: 'Admin / Front Office',
+                      sub: 'Authorized by Super Admin',
+                      desc: 'Front desk, attendance register & billing',
+                    },
+                  ].map((opt) => {
+                    const active = selectedRole === opt.role;
+                    return (
+                      <button
+                        key={opt.role}
+                        type="button"
+                        onClick={() => setSelectedRole(opt.role)}
+                        className={`text-left p-3 rounded-xl border transition-all ${
+                          active
+                            ? 'bg-blue-600/15 border-blue-500 text-white shadow-md shadow-blue-500/10'
+                            : 'bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold">{opt.title}</span>
+                          {active && <CheckCircle className="w-3.5 h-3.5 text-blue-400 flex-shrink-0" />}
+                        </div>
+                        <p className="text-[10px] font-semibold text-blue-400 mt-0.5">{opt.sub}</p>
+                        <p className="text-[10px] text-slate-400 mt-1 leading-snug">{opt.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -617,19 +679,20 @@ export const LoginPage: React.FC = () => {
                 Password must contain at least 8 characters with 1 uppercase letter, 1 lowercase letter, and 1 number.
               </p>
 
-              <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-[11px] text-slate-400 flex items-start space-x-2">
-                <ShieldAlert className="w-4 h-4 text-slate-500 flex-shrink-0 mt-0.5" />
-                <span>
-                  Staff accounts (Trainers & Admins) must be invited by gym administration.
-                </span>
-              </div>
-
               <button
                 type="submit"
                 disabled={isLoading}
                 className="w-full mt-2 py-3.5 px-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-semibold rounded-xl shadow-lg shadow-blue-600/30 transition-all duration-200 flex items-center justify-center space-x-2 text-sm disabled:opacity-50"
               >
-                <span>{isLoading ? 'Creating Account...' : 'Register as Member'}</span>
+                <span>
+                  {isLoading
+                    ? 'Creating Account...'
+                    : selectedRole === 'ROLE_ADMIN'
+                    ? 'Register as Admin / Front Office'
+                    : selectedRole === 'ROLE_TRAINER'
+                    ? 'Register as Trainer'
+                    : 'Register as Gym Member'}
+                </span>
                 <ArrowRight className="w-4 h-4" />
               </button>
 

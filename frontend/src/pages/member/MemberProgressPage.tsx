@@ -63,13 +63,18 @@ export const MemberProgressPage: React.FC = () => {
   const [bodyFat, setBodyFat] = useState('');
   const [waistCm, setWaistCm] = useState('');
   const [metricNotes, setMetricNotes] = useState('');
-  const [feedback, setFeedback] = useState<string | null>(null);
 
   // Billing & Subscriptions State (Phase 2)
   const [mySubscriptions, setMySubscriptions] = useState<SubscriptionResponse[]>([]);
   const [myInvoices, setMyInvoices] = useState<InvoiceResponse[]>([]);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string>('');
+  const [memberPaymentMethod, setMemberPaymentMethod] = useState<'MPESA' | 'CASH'>('MPESA');
+  const [mpesaPhone, setMpesaPhone] = useState<string>(user?.phone ?? '');
+  const [mpesaCode, setMpesaCode] = useState<string>('');
+  const [useMpesaCodeMode, setUseMpesaCodeMode] = useState<boolean>(false);
+  const [isPayingCash, setIsPayingCash] = useState(false);
+  const [isPayingMpesa, setIsPayingMpesa] = useState(false);
   const paymentOptions = usePaymentOptions();
   /** Bumped after each payment so the M-Pesa form resets for the next purchase. */
   const [checkoutKey, setCheckoutKey] = useState(0);
@@ -87,6 +92,8 @@ export const MemberProgressPage: React.FC = () => {
   // Upgrade Modal State
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [upgradeTargetPlanId, setUpgradeTargetPlanId] = useState('');
+  const [upgradePaymentMethod, setUpgradePaymentMethod] = useState<'MPESA' | 'CASH'>('MPESA');
+  const [upgradeMpesaCode, setUpgradeMpesaCode] = useState('');
   const [prorationPreview, setProrationPreview] = useState<ProrationPreviewResponse | null>(null);
   const [isProrationLoading, setIsProrationLoading] = useState(false);
 
@@ -133,6 +140,9 @@ export const MemberProgressPage: React.FC = () => {
       if (availablePlans.length > 0 && !selectedPlanId) {
         setSelectedPlanId(availablePlans[0].id);
       }
+      if (subs.length === 0) {
+        setActiveTab('billing');
+      }
     } catch (err) {
       toast.error('Could not load your membership details', getErrorMessage(err));
     }
@@ -152,10 +162,9 @@ export const MemberProgressPage: React.FC = () => {
         notes: metricNotes,
       });
 
-      setFeedback('New measurement recorded successfully!');
+      toast.success('Measurement logged', 'Your latest body metrics have been recorded.');
       setIsLogModalOpen(false);
       loadMemberData();
-      setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
       toast.error('Failed to record metric', getErrorMessage(err));
     }
@@ -164,8 +173,6 @@ export const MemberProgressPage: React.FC = () => {
   const handleDownloadInvoicePdf = async (invoiceId: string, invoiceNumber: string) => {
     try {
       await billingApi.downloadInvoicePdf(invoiceId, invoiceNumber);
-      setFeedback(`Downloaded official PDF for Invoice ${invoiceNumber}`);
-      setTimeout(() => setFeedback(null), 3500);
     } catch (err) {
       toast.error('Failed to download invoice PDF', getErrorMessage(err));
     }
@@ -175,6 +182,93 @@ export const MemberProgressPage: React.FC = () => {
     toast.success('Payment received', res.mpesaReceipt ? `M-Pesa ref ${res.mpesaReceipt}` : res.message);
     loadBillingData();
     window.setTimeout(() => setCheckoutKey((k) => k + 1), 2500);
+  };
+
+  const handleCashCheckout = async () => {
+    if (!selectedPlan || isPayingCash) return;
+    setIsPayingCash(true);
+    try {
+      const res = await billingApi.payWithCash({
+        planId: selectedPlan.id,
+        notes: 'Cash payment for membership plan',
+      });
+      toast.success('Cash payment recorded', `Receipt ${res.invoiceNumber} issued for ${selectedPlan.name}`);
+      loadBillingData();
+    } catch (err) {
+      toast.error('Cash payment failed', getErrorMessage(err));
+    } finally {
+      setIsPayingCash(false);
+    }
+  };
+
+  const handleMpesaCodeCheckout = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPlan || isPayingMpesa) return;
+    const cleanCode = mpesaCode.trim().toUpperCase();
+    if (!/^[A-Z0-9]{10}$/.test(cleanCode)) {
+      toast.error('Invalid M-Pesa code', 'Enter the 10-character M-Pesa confirmation code (e.g. QKJ4ABC123).');
+      return;
+    }
+    setIsPayingMpesa(true);
+    try {
+      const res = await billingApi.payWithMpesa({
+        planId: selectedPlan.id,
+        mpesaReceipt: cleanCode,
+        phone: mpesaPhone.trim() || undefined,
+        notes: `M-Pesa payment (${cleanCode})`,
+      });
+      toast.success('M-Pesa payment recorded', `Receipt ${res.invoiceNumber} issued for ${selectedPlan.name}`);
+      setMpesaCode('');
+      loadBillingData();
+    } catch (err) {
+      toast.error('M-Pesa payment failed', getErrorMessage(err));
+    } finally {
+      setIsPayingMpesa(false);
+    }
+  };
+
+  const handleCashUpgrade = async () => {
+    if (!activeSubscription || !upgradeTargetPlanId || isPayingCash) return;
+    setIsPayingCash(true);
+    try {
+      await billingApi.upgradePlanWithCash(activeSubscription.id, {
+        newPlanId: upgradeTargetPlanId,
+        paymentMethod: 'CASH',
+      });
+      toast.success('Plan upgraded with cash', 'Your membership tier has been updated.');
+      setIsUpgradeModalOpen(false);
+      loadBillingData();
+    } catch (err) {
+      toast.error('Upgrade failed', getErrorMessage(err));
+    } finally {
+      setIsPayingCash(false);
+    }
+  };
+
+  const handleMpesaCodeUpgrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeSubscription || !upgradeTargetPlanId || isPayingMpesa) return;
+    const cleanCode = upgradeMpesaCode.trim().toUpperCase();
+    if (prorationPreview && prorationPreview.netChargeToday > 0 && !/^[A-Z0-9]{10}$/.test(cleanCode)) {
+      toast.error('Invalid M-Pesa code', 'Enter the 10-character M-Pesa confirmation code (e.g. QKJ4ABC123).');
+      return;
+    }
+    setIsPayingMpesa(true);
+    try {
+      await billingApi.upgradePlanWithCash(activeSubscription.id, {
+        newPlanId: upgradeTargetPlanId,
+        paymentMethod: 'MPESA',
+        mpesaReceipt: cleanCode,
+      });
+      toast.success('Plan upgraded via M-Pesa', 'Your membership tier has been updated.');
+      setUpgradeMpesaCode('');
+      setIsUpgradeModalOpen(false);
+      loadBillingData();
+    } catch (err) {
+      toast.error('M-Pesa upgrade failed', getErrorMessage(err));
+    } finally {
+      setIsPayingMpesa(false);
+    }
   };
 
   const handleFreeze = async (e: React.FormEvent) => {
@@ -189,8 +283,7 @@ export const MemberProgressPage: React.FC = () => {
         reason: freezeReason,
       });
       setIsFreezeModalOpen(false);
-      setFeedback('Your membership pass has been frozen. Active days are preserved.');
-      setTimeout(() => setFeedback(null), 3500);
+      toast.success('Membership frozen', 'Your active membership days are preserved.');
       loadBillingData();
     } catch (err: any) {
       toast.error('Failed to freeze pass', getErrorMessage(err));
@@ -201,8 +294,7 @@ export const MemberProgressPage: React.FC = () => {
     if (!activeSubscription) return;
     try {
       await billingApi.unfreezeSubscription(activeSubscription.id);
-      setFeedback('Your membership pass has been restored to ACTIVE!');
-      setTimeout(() => setFeedback(null), 3500);
+      toast.success('Membership restored', 'Your membership pass is now ACTIVE.');
       loadBillingData();
     } catch (err: any) {
       toast.error('Failed to unfreeze pass', getErrorMessage(err));
@@ -218,8 +310,7 @@ export const MemberProgressPage: React.FC = () => {
         reason: cancelReason,
       });
       setIsCancelModalOpen(false);
-      setFeedback('Your subscription cancellation request has been processed.');
-      setTimeout(() => setFeedback(null), 3500);
+      toast.success('Subscription updated', 'Your cancellation request has been processed.');
       loadBillingData();
     } catch (err: any) {
       toast.error('Failed to cancel pass', getErrorMessage(err));
@@ -314,13 +405,6 @@ export const MemberProgressPage: React.FC = () => {
           </button>
         </div>
       </div>
-
-      {feedback && (
-        <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-sm font-semibold flex items-center space-x-2">
-          <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-          <span>{feedback}</span>
-        </div>
-      )}
 
       {/* TAB 1: FITNESS & WORKOUTS */}
       {activeTab === 'fitness' && (
@@ -584,64 +668,200 @@ export const MemberProgressPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Buy or renew with M-Pesa */}
+          {/* Buy or renew with M-Pesa or Cash */}
           <div className="glass-panel p-6 rounded-3xl border border-slate-800 space-y-6">
-            <div>
-              <div className="flex items-center space-x-2 text-emerald-400 mb-1">
-                <Smartphone className="w-5 h-5" aria-hidden />
-                <h3 className="text-lg font-bold text-white">Buy or renew your membership</h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center space-x-2 text-emerald-400 mb-1">
+                  <CreditCard className="w-5 h-5" aria-hidden />
+                  <h3 className="text-lg font-bold text-white">Choose Your Favourable Membership Plan</h3>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Select a gym membership plan below (prices set by the Super Admin) and pay via M-Pesa or Cash.
+                </p>
               </div>
-              <p className="text-xs text-slate-400">
-                Pay instantly with M-Pesa: you'll get a prompt on your phone to enter your PIN. You can also pay cash at the front desk.
-              </p>
-            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4" role="radiogroup" aria-label="Membership plan">
-              {plans.map((p) => (
+              <div className="flex items-center space-x-1.5 bg-slate-900 p-1.5 rounded-xl border border-slate-800 self-start">
                 <button
                   type="button"
-                  role="radio"
-                  aria-checked={selectedPlanId === p.id}
-                  key={p.id}
-                  onClick={() => setSelectedPlanId(p.id)}
-                  className={`text-left p-5 rounded-2xl border transition-all focus-ring ${
-                    selectedPlanId === p.id
-                      ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
-                      : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
+                  onClick={() => setMemberPaymentMethod('MPESA')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                    memberPaymentMethod === 'MPESA'
+                      ? 'bg-emerald-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <div className="flex justify-between items-start mb-2">
-                    <h4 className="font-bold text-white text-sm">{p.name}</h4>
-                    {p.isPopular && (
-                      <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-bold">Best Value</span>
-                    )}
-                  </div>
-                  <p className="text-xs text-slate-400 line-clamp-2 mb-4">{p.description}</p>
-                  <div className="flex items-baseline space-x-1">
-                    <span className="text-2xl font-black text-white">{formatCurrency(p.price)}</span>
-                    <span className="text-xs text-slate-400">/ {p.durationDays} days</span>
-                  </div>
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>M-Pesa Payment</span>
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setMemberPaymentMethod('CASH')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                    memberPaymentMethod === 'CASH'
+                      ? 'bg-blue-600 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <CreditCard className="w-3.5 h-3.5" />
+                  <span>Cash Payment</span>
+                </button>
+              </div>
             </div>
 
-            {paymentOptions && !paymentOptions.mpesa ? (
-              <div className="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 text-sm text-slate-300">
-                Online M-Pesa payments aren't available yet. Please pay cash or M-Pesa at the front desk.
+            {plans.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-slate-900/60 border border-slate-800 text-center space-y-2">
+                <p className="text-sm font-bold text-white">No membership plans available yet</p>
+                <p className="text-xs text-slate-400">
+                  The Super Admin has not published gym membership plans and prices yet. Please check back shortly.
+                </p>
               </div>
-            ) : selectedPlan ? (
-              <div className="max-w-md">
-                <MpesaPayment
-                  key={`${selectedPlan.id}-${checkoutKey}`}
-                  purpose="MEMBERSHIP"
-                  planId={selectedPlan.id}
-                  amount={selectedPlan.price}
-                  defaultPhone={user?.phone ?? ''}
-                  payerLabel="you"
-                  onSuccess={handlePaymentConfirmed}
-                />
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4" role="radiogroup" aria-label="Membership plan">
+                {plans.map((p) => (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedPlanId === p.id}
+                    key={p.id}
+                    onClick={() => setSelectedPlanId(p.id)}
+                    className={`text-left p-5 rounded-2xl border transition-all focus-ring ${
+                      selectedPlanId === p.id
+                        ? 'border-emerald-500 bg-emerald-500/10 shadow-lg shadow-emerald-500/10'
+                        : 'border-slate-800 bg-slate-900/60 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex justify-between items-start mb-2">
+                      <h4 className="font-bold text-white text-sm">{p.name}</h4>
+                      {p.isPopular && (
+                        <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-bold">
+                          Best Value
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 line-clamp-2 mb-4">{p.description}</p>
+                    <div className="flex items-baseline space-x-1">
+                      <span className="text-2xl font-black text-white">{formatCurrency(p.price)}</span>
+                      <span className="text-xs text-slate-400">/ {p.durationDays} days</span>
+                    </div>
+                  </button>
+                ))}
               </div>
-            ) : null}
+            )}
+
+            {selectedPlan && memberPaymentMethod === 'CASH' && (
+              <div className="max-w-md p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-slate-400">Selected Plan</span>
+                  <span className="font-bold text-white">
+                    {selectedPlan.name} ({selectedPlan.durationDays} days)
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-sm">
+                  <span className="text-slate-400">Cash Amount</span>
+                  <span className="text-lg font-extrabold text-emerald-400">{formatCurrency(selectedPlan.price)}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={isPayingCash}
+                  onClick={handleCashCheckout}
+                  className="w-full py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold shadow-lg shadow-blue-600/25 disabled:opacity-50 transition-all"
+                >
+                  {isPayingCash ? 'Recording Cash Payment...' : `Pay ${formatCurrency(selectedPlan.price)} in Cash`}
+                </button>
+              </div>
+            )}
+
+            {selectedPlan && memberPaymentMethod === 'MPESA' && (
+              <div className="max-w-md space-y-4">
+                {paymentOptions?.mpesa && !useMpesaCodeMode ? (
+                  <div className="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
+                    <MpesaPayment
+                      key={`${selectedPlan.id}-${checkoutKey}`}
+                      purpose="MEMBERSHIP"
+                      planId={selectedPlan.id}
+                      amount={selectedPlan.price}
+                      defaultPhone={user?.phone ?? ''}
+                      payerLabel="you"
+                      onSuccess={handlePaymentConfirmed}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setUseMpesaCodeMode(true)}
+                      className="w-full text-center text-xs text-emerald-400 hover:text-emerald-300 font-semibold"
+                    >
+                      Already paid via M-Pesa? Enter confirmation code instead
+                    </button>
+                  </div>
+                ) : (
+                  <form
+                    onSubmit={handleMpesaCodeCheckout}
+                    className="p-5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4"
+                  >
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-slate-400">Selected Plan</span>
+                      <span className="font-bold text-white">
+                        {selectedPlan.name} ({selectedPlan.durationDays} days)
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="text-slate-400">M-Pesa Amount</span>
+                      <span className="text-lg font-extrabold text-emerald-400">
+                        {formatCurrency(selectedPlan.price)}
+                      </span>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                        M-Pesa Phone Number
+                      </label>
+                      <input
+                        type="tel"
+                        value={mpesaPhone}
+                        onChange={(e) => setMpesaPhone(e.target.value)}
+                        placeholder="e.g. 0712 345 678"
+                        className="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white text-sm font-mono focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                        M-Pesa Confirmation Code (10 characters)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={10}
+                        pattern="[A-Za-z0-9]{10}"
+                        value={mpesaCode}
+                        onChange={(e) => setMpesaCode(e.target.value.toUpperCase())}
+                        placeholder="e.g. QKJ4ABC123"
+                        className="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white text-sm font-mono tracking-widest focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={isPayingMpesa}
+                      className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold shadow-lg shadow-emerald-600/25 disabled:opacity-50 transition-all flex items-center justify-center gap-2"
+                    >
+                      <Smartphone className="w-4 h-4" />
+                      <span>
+                        {isPayingMpesa
+                          ? 'Confirming M-Pesa Payment...'
+                          : `Complete M-Pesa Payment (${formatCurrency(selectedPlan.price)})`}
+                      </span>
+                    </button>
+                    {paymentOptions?.mpesa && (
+                      <button
+                        type="button"
+                        onClick={() => setUseMpesaCodeMode(false)}
+                        className="w-full text-center text-xs text-slate-400 hover:text-white font-semibold"
+                      >
+                        Send M-Pesa STK prompt to phone instead
+                      </button>
+                    )}
+                  </form>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Tax Invoices & Downloadable PDF Receipts */}
@@ -901,21 +1121,84 @@ export const MemberProgressPage: React.FC = () => {
                     <span className="text-purple-400">{formatCurrency(prorationPreview.netChargeToday)}</span>
                   </div>
                 </div>
-                {paymentOptions?.mpesa || prorationPreview.netChargeToday === 0 ? (
-                  <MpesaPayment
-                    key={upgradeTargetPlanId}
-                    purpose="UPGRADE"
-                    planId={upgradeTargetPlanId}
-                    subscriptionId={activeSubscription.id}
-                    amount={prorationPreview.netChargeToday}
-                    defaultPhone={user?.phone ?? ''}
-                    payerLabel="you"
-                    onSuccess={handleUpgradeConfirmed}
-                    onCancel={() => setIsUpgradeModalOpen(false)}
-                  />
-                ) : (
-                  <p className="text-sm text-slate-300">Please ask the front desk to change your plan.</p>
-                )}
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setUpgradePaymentMethod('MPESA')}
+                      className={`py-2 rounded-xl text-xs font-semibold border ${
+                        upgradePaymentMethod === 'MPESA'
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      M-Pesa Payment
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUpgradePaymentMethod('CASH')}
+                      className={`py-2 rounded-xl text-xs font-semibold border ${
+                        upgradePaymentMethod === 'CASH'
+                          ? 'bg-blue-600 border-blue-500 text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Cash Payment
+                    </button>
+                  </div>
+
+                  {upgradePaymentMethod === 'CASH' ? (
+                    <button
+                      type="button"
+                      disabled={isPayingCash}
+                      onClick={handleCashUpgrade}
+                      className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-600/25 disabled:opacity-50"
+                    >
+                      {isPayingCash ? 'Upgrading...' : `Pay ${formatCurrency(prorationPreview.netChargeToday)} in Cash & Upgrade`}
+                    </button>
+                  ) : paymentOptions?.mpesa && prorationPreview.netChargeToday > 0 ? (
+                    <MpesaPayment
+                      key={upgradeTargetPlanId}
+                      purpose="UPGRADE"
+                      planId={upgradeTargetPlanId}
+                      subscriptionId={activeSubscription.id}
+                      amount={prorationPreview.netChargeToday}
+                      defaultPhone={user?.phone ?? ''}
+                      payerLabel="you"
+                      onSuccess={handleUpgradeConfirmed}
+                      onCancel={() => setIsUpgradeModalOpen(false)}
+                    />
+                  ) : (
+                    <form onSubmit={handleMpesaCodeUpgrade} className="space-y-3">
+                      {prorationPreview.netChargeToday > 0 && (
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">
+                            M-Pesa Confirmation Code (10 chars)
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            maxLength={10}
+                            pattern="[A-Za-z0-9]{10}"
+                            value={upgradeMpesaCode}
+                            onChange={(e) => setUpgradeMpesaCode(e.target.value.toUpperCase())}
+                            placeholder="e.g. QKJ4ABC123"
+                            className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm font-mono tracking-widest"
+                          />
+                        </div>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={isPayingMpesa}
+                        className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-lg shadow-emerald-600/25 disabled:opacity-50"
+                      >
+                        {isPayingMpesa
+                          ? 'Upgrading...'
+                          : `Pay ${formatCurrency(prorationPreview.netChargeToday)} via M-Pesa & Upgrade`}
+                      </button>
+                    </form>
+                  )}
+                </div>
               </>
             ) : null}
           </div>

@@ -45,6 +45,28 @@ public class BillingDTOs {
     @NoArgsConstructor
     @AllArgsConstructor
     @Builder
+    public static class UpdatePlanRequest {
+        @NotBlank(message = "Plan name is required")
+        private String name;
+        private String description;
+
+        @NotNull(message = "Duration in days is required")
+        @Positive(message = "Duration must be positive")
+        private Integer durationDays;
+
+        @NotNull(message = "Price is required")
+        @Positive(message = "Price must be positive")
+        private BigDecimal price;
+
+        private Boolean isPopular;
+        private Boolean isActive;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
     public static class RecordPaymentRequest {
         @NotNull(message = "Member profile ID is required")
         private UUID memberProfileId;
@@ -65,6 +87,43 @@ public class BillingDTOs {
         private String mpesaReceipt;
 
         private LocalDate startDate;
+
+        @Size(max = 500, message = "Notes must be 500 characters or fewer")
+        private String notes;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class CashPaymentRequest {
+        private UUID memberProfileId;
+
+        @NotNull(message = "Plan ID is required")
+        private UUID planId;
+
+        @Size(max = 500, message = "Notes must be 500 characters or fewer")
+        private String notes;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class MpesaDirectPaymentRequest {
+        private UUID memberProfileId;
+
+        @NotNull(message = "Plan ID is required")
+        private UUID planId;
+
+        @NotBlank(message = "M-Pesa confirmation code is required")
+        @Size(max = 20, message = "M-Pesa code is too long")
+        private String mpesaReceipt;
+
+        @Size(max = 20, message = "Phone number is too long")
+        private String phone;
 
         @Size(max = 500, message = "Notes must be 500 characters or fewer")
         private String notes;
@@ -118,6 +177,15 @@ public class BillingDTOs {
     public static class UpgradePlanRequest {
         @NotNull(message = "New plan ID is required")
         private UUID newPlanId;
+
+        private PaymentMethod paymentMethod;
+
+        @Size(max = 20, message = "M-Pesa code is too long")
+        private String mpesaReceipt;
+
+        public UpgradePlanRequest(UUID newPlanId) {
+            this.newPlanId = newPlanId;
+        }
     }
 
     @Getter

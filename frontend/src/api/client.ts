@@ -29,6 +29,8 @@ import {
   MpesaPaymentPurpose,
   WebhookEventResponse,
   ApiErrorResponse,
+  AttendanceRegisterResponse,
+  TrainerRegisterEntry,
 } from '../types';
 
 /*
@@ -201,6 +203,7 @@ export const authApi = {
     firstName: string;
     lastName: string;
     phone?: string;
+    role?: Role;
   }): Promise<User> => {
     const res = await api.post<User>('/auth/register', payload);
     return res.data;
@@ -282,6 +285,10 @@ export const staffApi = {
     const res = await api.patch<StaffResponse>(`/staff/${id}/status`, { status });
     return res.data;
   },
+  authorize: async (id: string): Promise<StaffResponse> => {
+    const res = await api.post<StaffResponse>(`/staff/${id}/authorize`);
+    return res.data;
+  },
 };
 
 export const auditApi = {
@@ -315,6 +322,20 @@ export const checkInApi = {
     const res = await api.get<CheckInResponse[]>('/check-ins/today');
     return res.data;
   },
+  getRegister: async (date?: string): Promise<AttendanceRegisterResponse> => {
+    const res = await api.get<AttendanceRegisterResponse>('/check-ins/register', {
+      params: date ? { date } : undefined,
+    });
+    return res.data;
+  },
+  clockInTrainer: async (trainerId: string, notes?: string): Promise<TrainerRegisterEntry> => {
+    const res = await api.post<TrainerRegisterEntry>(`/check-ins/trainers/${trainerId}`, { notes });
+    return res.data;
+  },
+  clockOutTrainer: async (trainerId: string): Promise<TrainerRegisterEntry> => {
+    const res = await api.post<TrainerRegisterEntry>(`/check-ins/trainers/${trainerId}/clock-out`);
+    return res.data;
+  },
 };
 
 export const billingApi = {
@@ -331,6 +352,23 @@ export const billingApi = {
   }): Promise<MembershipPlan> => {
     const res = await api.post<MembershipPlan>('/billing/plans', payload);
     return res.data;
+  },
+  updatePlan: async (
+    id: string,
+    payload: {
+      name: string;
+      description: string;
+      durationDays: number;
+      price: number;
+      isPopular?: boolean;
+      isActive?: boolean;
+    }
+  ): Promise<MembershipPlan> => {
+    const res = await api.put<MembershipPlan>(`/billing/plans/${id}`, payload);
+    return res.data;
+  },
+  deactivatePlan: async (id: string): Promise<void> => {
+    await api.delete(`/billing/plans/${id}`);
   },
   getPaymentOptions: async (): Promise<PaymentOptions> => {
     const res = await api.get<PaymentOptions>('/billing/payment-options');
@@ -365,6 +403,24 @@ export const billingApi = {
     notes?: string;
   }): Promise<PaymentResponse> => {
     const res = await api.post<PaymentResponse>('/billing/payments', payload);
+    return res.data;
+  },
+  payWithCash: async (payload: {
+    planId: string;
+    memberProfileId?: string;
+    notes?: string;
+  }): Promise<PaymentResponse> => {
+    const res = await api.post<PaymentResponse>('/billing/payments/cash', payload);
+    return res.data;
+  },
+  payWithMpesa: async (payload: {
+    planId: string;
+    mpesaReceipt: string;
+    phone?: string;
+    memberProfileId?: string;
+    notes?: string;
+  }): Promise<PaymentResponse> => {
+    const res = await api.post<PaymentResponse>('/billing/payments/mpesa', payload);
     return res.data;
   },
   getPayments: async (params?: {
@@ -424,8 +480,11 @@ export const billingApi = {
     });
     return res.data;
   },
-  /** Staff only: plan change paid in cash at the desk. */
-  upgradePlanWithCash: async (subscriptionId: string, payload: { newPlanId: string }): Promise<SubscriptionResponse> => {
+  /** Plan change paid in cash or via M-Pesa confirmation code. */
+  upgradePlanWithCash: async (
+    subscriptionId: string,
+    payload: { newPlanId: string; paymentMethod?: 'CASH' | 'MPESA'; mpesaReceipt?: string }
+  ): Promise<SubscriptionResponse> => {
     const res = await api.post<SubscriptionResponse>(`/billing/subscriptions/${subscriptionId}/upgrade`, payload);
     return res.data;
   },
@@ -485,6 +544,15 @@ export const memberApi = {
 export const workoutApi = {
   getExercises: async (): Promise<Exercise[]> => {
     const res = await api.get<Exercise[]>('/workouts/exercises');
+    return res.data;
+  },
+  createExercise: async (payload: {
+    name: string;
+    muscleGroup: string;
+    equipment?: string;
+    instructions?: string;
+  }): Promise<Exercise> => {
+    const res = await api.post<Exercise>('/workouts/exercises', payload);
     return res.data;
   },
   getRoutines: async (memberProfileId: string): Promise<WorkoutRoutine[]> => {

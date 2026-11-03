@@ -14,6 +14,9 @@ const STATUS_STYLES: Record<string, { label: string; className: string; dot: str
   CANCELLED: { label: 'Cancelled', className: 'bg-slate-500/10 text-slate-300 border-slate-500/20', dot: 'bg-slate-400' },
   NOT_STARTED: { label: 'Starts Soon', className: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20', dot: 'bg-indigo-400' },
   PENDING: { label: 'Pending', className: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20', dot: 'bg-indigo-400' },
+  PENDING_APPROVAL: { label: 'Pending Authorization', className: 'bg-amber-500/10 text-amber-300 border-amber-500/20', dot: 'bg-amber-400', pulse: true },
+  SUSPENDED: { label: 'Suspended', className: 'bg-rose-500/10 text-rose-400 border-rose-500/20', dot: 'bg-rose-400' },
+  INACTIVE: { label: 'Inactive', className: 'bg-slate-500/10 text-slate-300 border-slate-500/20', dot: 'bg-slate-400' },
 };
 
 const FALLBACK = { label: 'No Plan', className: 'bg-slate-500/10 text-slate-400 border-slate-500/20', dot: 'bg-slate-500' };

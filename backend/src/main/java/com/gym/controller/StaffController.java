@@ -75,5 +75,13 @@ public class StaffController {
             @AuthenticationPrincipal UserDetails userDetails) {
         return ResponseEntity.ok(staffService.updateStaffStatus(id, request.getStatus(), userDetails.getUsername()));
     }
+
+    @PostMapping("/{id}/authorize")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    public ResponseEntity<StaffResponse> authorizeStaff(
+            @PathVariable UUID id,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(staffService.authorizeStaff(id, userDetails.getUsername()));
+    }
 }
 

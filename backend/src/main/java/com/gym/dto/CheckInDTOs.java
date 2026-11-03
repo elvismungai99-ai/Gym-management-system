@@ -4,9 +4,13 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.*;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
+
+import com.gym.entity.UserStatus;
 
 public class CheckInDTOs {
 
@@ -73,5 +77,78 @@ public class CheckInDTOs {
         private LocalDateTime lastCheckIn;
         /** Whether the member may enter without a manager override. */
         private boolean accessGranted;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class TrainerCheckInRequest {
+        @Size(max = 500, message = "Notes must be 500 characters or fewer")
+        private String notes;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class TrainerRegisterEntry {
+        private UUID trainerId;
+        private String fullName;
+        private String email;
+        private String phone;
+        private UserStatus status;
+        private boolean checkedInToday;
+        private UUID checkInId;
+        private LocalDateTime checkInTime;
+        private LocalDateTime checkOutTime;
+        private String checkedInBy;
+        private String notes;
+        private long monthlyClockIns;
+        private long assignedMembersCount;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class MemberRegisterEntry {
+        private UUID memberProfileId;
+        private UUID userId;
+        private String memberCode;
+        private String fullName;
+        private String email;
+        private String phone;
+        private String assignedTrainerName;
+        private String subscriptionStatus;
+        private String planName;
+        private BigDecimal planPrice;
+        private LocalDate planEndDate;
+        private Long daysRemaining;
+        private boolean accessGranted;
+        private boolean checkedInToday;
+        private LocalDateTime todayCheckInTime;
+        private String checkedInBy;
+        private long subscriptionCheckIns;
+        private long totalCheckIns;
+        private double attendanceRatePercent;
+        private BigDecimal costPerVisit;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class AttendanceRegisterResponse {
+        private LocalDate date;
+        private int totalTrainers;
+        private int presentTrainers;
+        private int totalMembers;
+        private int presentMembers;
+        private List<TrainerRegisterEntry> trainers;
+        private List<MemberRegisterEntry> members;
     }
 }

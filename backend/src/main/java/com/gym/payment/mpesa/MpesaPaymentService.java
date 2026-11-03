@@ -165,7 +165,7 @@ public class MpesaPaymentService {
 
         // Protect members from being prompted (and charged) twice by a double click
         if (requests.existsByMemberProfileIdAndStatusAndCreatedAtAfter(profile.getId(), MpesaPaymentStatus.PENDING,
-                LocalDateTime.now().minusSeconds(DUPLICATE_PROMPT_WINDOW_SECONDS))) {
+                LocalDateTime.now().minusSeconds(props.getDuplicatePromptWindowSeconds()))) {
             throw new BusinessRuleException("MPESA_PROMPT_PENDING",
                     "A payment prompt was already sent to this member. Ask them to check their phone, or wait a minute and try again.");
         }
@@ -237,8 +237,8 @@ public class MpesaPaymentService {
         } catch (MpesaException e) {
             if (e.isRateLimited()) {
                 // lastCheckedAt in the future pushes the next poll/reconcile back
-                request.setLastCheckedAt(LocalDateTime.now().plusSeconds(RATE_LIMIT_BACKOFF_SECONDS));
-                log.info("[MPESA] Daraja rate limit hit for {}; backing off {}s", request.getCheckoutRequestId(), RATE_LIMIT_BACKOFF_SECONDS);
+                request.setLastCheckedAt(LocalDateTime.now().plusSeconds(props.getRateLimitBackoffSeconds()));
+                log.info("[MPESA] Daraja rate limit hit for {}; backing off {}s", request.getCheckoutRequestId(), props.getRateLimitBackoffSeconds());
             } else {
                 log.warn("[MPESA] Status check failed for {}: {}", request.getCheckoutRequestId(), e.getMessage());
             }
@@ -303,7 +303,7 @@ public class MpesaPaymentService {
     }
 
     private void expireIfStale(MpesaPaymentRequest request) {
-        if (request.getCreatedAt() != null && request.getCreatedAt().isBefore(LocalDateTime.now().minusMinutes(EXPIRE_AFTER_MINUTES))) {
+        if (request.getCreatedAt() != null && request.getCreatedAt().isBefore(LocalDateTime.now().minusMinutes(props.getExpireAfterMinutes()))) {
             request.setStatus(MpesaPaymentStatus.EXPIRED);
             request.setResultDesc("No confirmation was received from M-Pesa. If money was deducted, record it using the M-Pesa code.");
             request.setCompletedAt(LocalDateTime.now());
@@ -312,9 +312,9 @@ public class MpesaPaymentService {
 
     private boolean isDueForQuery(MpesaPaymentRequest request) {
         LocalDateTime now = LocalDateTime.now();
-        boolean oldEnough = request.getCreatedAt() == null || request.getCreatedAt().isBefore(now.minusSeconds(FIRST_QUERY_AFTER_SECONDS));
+        boolean oldEnough = request.getCreatedAt() == null || request.getCreatedAt().isBefore(now.minusSeconds(props.getFirstQueryAfterSeconds()));
         boolean notJustChecked = request.getLastCheckedAt() == null
-                || request.getLastCheckedAt().isBefore(now.minusSeconds(MIN_QUERY_INTERVAL_SECONDS));
+                || request.getLastCheckedAt().isBefore(now.minusSeconds(props.getMinQueryIntervalSeconds()));
         return oldEnough && notJustChecked;
     }
 

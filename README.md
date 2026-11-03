@@ -99,13 +99,11 @@ the backend log instead of being sent.
 | Hardening | Strict CSP and security headers, rate limiting that ignores spoofed `X-Forwarded-For`, 1 MB body limit, generic error messages, no password hashes in JSON, H2 console only in `dev`. |
 | Startup guard | Outside `dev`, the API refuses to boot with the default JWT secret, wildcard CORS, insecure cookies, or a public M-Pesa callback without a strong token. |
 
-### Verification
+### Verification & CI
 
 ```bash
-# Backend verification suites (security, revenue engine, Phase 3 hardening)
-cd backend && mvn -q test-compile
-# run com.gym.SecurityVerificationRunner, RevenueEngineVerificationRunner,
-# and SecurityHardeningVerificationRunner with the test classpath
+# Run all JUnit 5 verification suites (Phase 1-4) and the real-PostgreSQL integration suite
+cd backend && mvn test
 
 # Live penetration checks against a fresh dev server on :8080
 python3 scripts/pentest.py

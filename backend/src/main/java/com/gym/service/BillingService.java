@@ -70,6 +70,44 @@ public class BillingService {
         return saved;
     }
 
+    @Transactional
+    public MembershipPlan updatePlan(UUID planId, UpdatePlanRequest request) {
+        MembershipPlan plan = planRepository.findById(planId)
+                .orElseThrow(() -> new ResourceNotFoundException("Membership plan not found"));
+
+        BigDecimal price = request.getPrice();
+        if (price.stripTrailingZeros().scale() > 0) {
+            throw new IllegalArgumentException("Plan price must be a whole number of shillings (e.g. 3000).");
+        }
+
+        plan.setName(request.getName().trim());
+        plan.setDescription(request.getDescription());
+        plan.setDurationDays(request.getDurationDays());
+        plan.setPrice(price.setScale(2));
+        if (request.getIsPopular() != null) {
+            plan.setIsPopular(request.getIsPopular());
+        }
+        if (request.getIsActive() != null) {
+            plan.setIsActive(request.getIsActive());
+        }
+
+        MembershipPlan saved = planRepository.save(plan);
+        auditService.log("MEMBERSHIP_PLAN_UPDATED", "MEMBERSHIP_PLAN", saved.getId().toString(),
+                String.format("Updated membership plan '%s' (KES %s for %d days)", saved.getName(), saved.getPrice(), saved.getDurationDays()));
+        return saved;
+    }
+
+    @Transactional
+    public void deactivatePlan(UUID planId) {
+        MembershipPlan plan = planRepository.findById(planId)
+                .orElseThrow(() -> new ResourceNotFoundException("Membership plan not found"));
+        plan.setIsActive(false);
+        planRepository.save(plan);
+
+        auditService.log("MEMBERSHIP_PLAN_DEACTIVATED", "MEMBERSHIP_PLAN", plan.getId().toString(),
+                String.format("Deactivated membership plan '%s'", plan.getName()));
+    }
+
     /**
      * Front-desk payment: CASH, or MPESA when the member already paid the Paybill/Till
      * directly and staff enter the M-Pesa receipt code from the confirmation SMS.
@@ -102,6 +140,87 @@ public class BillingService {
         BigDecimal amount = request.getAmount() != null ? request.getAmount() : plan.getPrice();
         Payment payment = activateMembership(profile, plan, amount, method, receipt, staff,
                 request.getStartDate(), request.getNotes());
+        return mapToPaymentResponse(payment);
+    }
+
+    /**
+     * Cash payment initiated by a member for their own membership or by staff at the front desk.
+     */
+    @Transactional
+    public PaymentResponse recordCashPayment(CashPaymentRequest request, String actorEmail) {
+        User actor = userRepository.findByEmail(actorEmail)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        MemberProfile profile;
+        if (actor.getRole() == Role.ROLE_MEMBER) {
+            profile = memberProfileRepository.findByUserId(actor.getId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
+            if (request.getMemberProfileId() != null && !request.getMemberProfileId().equals(profile.getId())) {
+                throw new org.springframework.security.access.AccessDeniedException("Members may only pay for their own membership.");
+            }
+        } else {
+            if (request.getMemberProfileId() == null) {
+                throw new IllegalArgumentException("Member profile ID is required.");
+            }
+            profile = memberProfileRepository.findById(request.getMemberProfileId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Member not found"));
+        }
+
+        MembershipPlan plan = planRepository.findById(request.getPlanId())
+                .orElseThrow(() -> new ResourceNotFoundException("Membership plan not found"));
+
+        String notes = request.getNotes() != null && !request.getNotes().isBlank()
+                ? request.getNotes().trim()
+                : "Cash payment";
+        Payment payment = activateMembership(profile, plan, plan.getPrice(), PaymentMethod.CASH, null, actor,
+                LocalDate.now(), notes);
+        return mapToPaymentResponse(payment);
+    }
+
+    /**
+     * M-Pesa payment recorded directly by a member (or staff) using the 10-character M-Pesa confirmation code.
+     */
+    @Transactional
+    public PaymentResponse recordMpesaPayment(MpesaDirectPaymentRequest request, String actorEmail) {
+        User actor = userRepository.findByEmail(actorEmail)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+
+        MemberProfile profile;
+        if (actor.getRole() == Role.ROLE_MEMBER) {
+            profile = memberProfileRepository.findByUserId(actor.getId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
+            if (request.getMemberProfileId() != null && !request.getMemberProfileId().equals(profile.getId())) {
+                throw new org.springframework.security.access.AccessDeniedException("Members may only pay for their own membership.");
+            }
+        } else {
+            if (request.getMemberProfileId() == null) {
+                throw new IllegalArgumentException("Member profile ID is required.");
+            }
+            profile = memberProfileRepository.findById(request.getMemberProfileId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Member not found"));
+        }
+
+        MembershipPlan plan = planRepository.findById(request.getPlanId())
+                .orElseThrow(() -> new ResourceNotFoundException("Membership plan not found"));
+
+        String receipt = request.getMpesaReceipt() != null ? request.getMpesaReceipt().trim().toUpperCase() : "";
+        if (!MPESA_RECEIPT.matcher(receipt).matches()) {
+            throw new IllegalArgumentException("Enter the 10-character M-Pesa confirmation code (e.g. QKJ4ABC123).");
+        }
+        if (paymentRepository.existsByPaymentMethodAndTransactionIdIgnoreCase(PaymentMethod.MPESA, receipt)) {
+            throw new BusinessRuleException("DUPLICATE_MPESA_RECEIPT",
+                    "M-Pesa code " + receipt + " has already been used for a payment.");
+        }
+
+        String phoneSuffix = request.getPhone() != null && !request.getPhone().isBlank()
+                ? " (" + request.getPhone().trim() + ")"
+                : "";
+        String notes = request.getNotes() != null && !request.getNotes().isBlank()
+                ? request.getNotes().trim()
+                : "M-Pesa payment" + phoneSuffix;
+
+        Payment payment = activateMembership(profile, plan, plan.getPrice(), PaymentMethod.MPESA, receipt, actor,
+                LocalDate.now(), notes);
         return mapToPaymentResponse(payment);
     }
 

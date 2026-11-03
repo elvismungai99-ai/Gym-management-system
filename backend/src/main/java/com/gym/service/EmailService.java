@@ -37,6 +37,12 @@ public class EmailService {
     @Value("${app.mail.log-links:false}")
     private boolean logLinks;
 
+    @Value("${gym.branding.name:ApexGym}")
+    private String gymName = "ApexGym";
+
+    @Value("${gym.payment.currency:KES}")
+    private String currency = "KES";
+
     /** Dev-only cache so local tooling can retrieve the most recent token. Empty in prod. */
     private final ConcurrentHashMap<String, String> devTokenCache = new ConcurrentHashMap<>();
 
@@ -47,8 +53,8 @@ public class EmailService {
     public void sendEmailVerification(String toEmail, String token) {
         String link = frontendUrl + "/verify-email?token=" + token;
         rememberDevToken("VERIFY_" + toEmail, token);
-        deliver(toEmail, "Verify your ApexGym account",
-                "Welcome to ApexGym!\n\n" +
+        deliver(toEmail, "Verify your " + gymName + " account",
+                "Welcome to " + gymName + "!\n\n" +
                 "Please confirm your email address by opening the link below (valid for 24 hours):\n\n" +
                 link + "\n\n" +
                 "If you did not create an account, you can ignore this message.",
@@ -58,8 +64,8 @@ public class EmailService {
     public void sendPasswordResetEmail(String toEmail, String token) {
         String link = frontendUrl + "/reset-password?token=" + token;
         rememberDevToken("RESET_" + toEmail, token);
-        deliver(toEmail, "Reset your ApexGym password",
-                "We received a request to reset your ApexGym password.\n\n" +
+        deliver(toEmail, "Reset your " + gymName + " password",
+                "We received a request to reset your " + gymName + " password.\n\n" +
                 "Open the link below to choose a new password (valid for 60 minutes):\n\n" +
                 link + "\n\n" +
                 "If you did not request this, no action is needed and your password stays the same.",
@@ -70,8 +76,8 @@ public class EmailService {
         String link = frontendUrl + "/accept-invite?token=" + token;
         rememberDevToken("INVITE_" + toEmail, token);
         String role = roleName != null ? roleName.replace("ROLE_", "").replace('_', ' ').toLowerCase() : "staff";
-        deliver(toEmail, "You're invited to join the ApexGym team",
-                "You have been invited to join ApexGym as " + role + ".\n\n" +
+        deliver(toEmail, "You're invited to join the " + gymName + " team",
+                "You have been invited to join " + gymName + " as " + role + ".\n\n" +
                 "Accept the invitation and set your password here (valid for 48 hours):\n\n" +
                 link + "\n\n" +
                 "If you were not expecting this invitation, please ignore this email.",
@@ -80,14 +86,14 @@ public class EmailService {
 
     public void sendRenewalReminder(String toEmail, String memberName, String planName, LocalDate endDate, java.math.BigDecimal price) {
         boolean lastDay = endDate != null && !endDate.isAfter(LocalDate.now());
-        deliver(toEmail, lastDay ? "Your ApexGym membership ends today" : "Your ApexGym membership ends soon",
+        deliver(toEmail, lastDay ? "Your " + gymName + " membership ends today" : "Your " + gymName + " membership ends soon",
                 "Hi " + (memberName != null ? memberName : "there") + ",\n\n" +
                 "Your " + planName + " membership " + (lastDay ? "ends today" : "ends on " + endDate) + ".\n\n" +
                 "Renew in seconds with M-Pesa from the member portal (you'll get a payment prompt on your phone)," +
                 " or pay cash at the front desk:\n\n" +
                 frontendUrl + "/member\n\n" +
-                (price != null ? "Renewal price: KES " + price.stripTrailingZeros().toPlainString() + "\n\n" : "") +
-                "See you at the gym,\nThe ApexGym Team",
+                (price != null ? "Renewal price: " + currency + " " + price.stripTrailingZeros().toPlainString() + "\n\n" : "") +
+                "See you at the gym,\nThe " + gymName + " Team",
                 null);
     }
 

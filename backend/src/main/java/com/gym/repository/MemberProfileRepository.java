@@ -17,6 +17,7 @@ public interface MemberProfileRepository extends JpaRepository<MemberProfile, UU
     Optional<MemberProfile> findByUserId(UUID userId);
     Optional<MemberProfile> findByMemberCode(String memberCode);
     List<MemberProfile> findByAssignedTrainerId(UUID trainerId);
+    long countByAssignedTrainerId(UUID trainerId);
 
     @Query("SELECT m FROM MemberProfile m JOIN FETCH m.user u " +
            "WHERE LOWER(m.memberCode) LIKE LOWER(CONCAT('%', :query, '%')) " +

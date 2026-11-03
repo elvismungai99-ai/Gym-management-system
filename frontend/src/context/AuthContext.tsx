@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Location, NavigateFunction, useInRouterContext, useLocation, useNavigate } from 'react-router-dom';
 import { User, Role, AuthResponse } from '../types';
-import { authApi, refreshSession, setAccessToken, SESSION_EXPIRED_EVENT } from '../api/client';
+import { authApi, getAccessToken, refreshSession, setAccessToken, SESSION_EXPIRED_EVENT } from '../api/client';
 
 interface RegisterPayload {
   email: string;
@@ -9,10 +9,13 @@ interface RegisterPayload {
   firstName: string;
   lastName: string;
   phone?: string;
+  role?: Role;
 }
 
 interface AuthContextType {
   user: User | null;
+  /** Active access token (or session indicator when authenticated). */
+  token: string | null;
   /** True once an access token is held in memory. */
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<User>;
@@ -37,7 +40,7 @@ export const homePathFor = (role?: Role): string => {
     case 'ROLE_MEMBER':
       return '/member';
     case 'ROLE_TRAINER':
-      return '/check-in';
+      return '/trainer';
     case 'ROLE_ADMIN':
     case 'ROLE_SUPER_ADMIN':
       return '/admin';
@@ -48,15 +51,33 @@ export const homePathFor = (role?: Role): string => {
 
 const AUTH_CHANNEL = 'gym-auth';
 
+/**
+ * Internal bridge component that only mounts when AuthProvider is inside a <Router>.
+ * Prevents `useNavigate() may be used only in the context of a <Router> component`
+ * from ever occurring even if AuthProvider is mounted above <BrowserRouter>.
+ */
+const RouterNavigationBridge: React.FC<{
+  navigateRef: React.MutableRefObject<NavigateFunction | null>;
+  locationRef: React.MutableRefObject<Pick<Location, 'pathname' | 'search'>>;
+}> = ({ navigateRef, locationRef }) => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  navigateRef.current = navigate;
+  locationRef.current = location;
+  return null;
+};
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [logoutReason, setLogoutReason] = useState<LogoutReason | null>(null);
-  const navigate = useNavigate();
-  const location = useLocation();
+  const inRouterContext = useInRouterContext();
+  const navigateRef = useRef<NavigateFunction | null>(null);
+  const locationRef = useRef<Pick<Location, 'pathname' | 'search'>>({
+    pathname: typeof window !== 'undefined' ? window.location.pathname : '/',
+    search: typeof window !== 'undefined' ? window.location.search : '',
+  });
   const channelRef = useRef<BroadcastChannel | null>(null);
-  const locationRef = useRef(location);
-  locationRef.current = location;
 
   const clearSession = useCallback((reason: LogoutReason | null = null) => {
     setAccessToken(null);
@@ -68,9 +89,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (reason: LogoutReason) => {
       const current = locationRef.current;
       const from = current.pathname.startsWith('/login') ? undefined : current.pathname + current.search;
-      navigate('/login', { replace: true, state: { reason, from } });
+      if (navigateRef.current) {
+        navigateRef.current('/login', { replace: true, state: { reason, from } });
+      } else if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+        window.location.assign('/login');
+      }
     },
-    [navigate]
+    []
   );
 
   // Restore the session from the HttpOnly refresh cookie on first load
@@ -137,7 +162,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const register = useCallback(
     async (payload: RegisterPayload) => {
-      await authApi.register(payload);
+      const created = await authApi.register(payload);
+      if (created.status === 'PENDING_APPROVAL') {
+        return created;
+      }
       return login(payload.email, payload.password);
     },
     [login]
@@ -183,6 +211,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const value = useMemo<AuthContextType>(
     () => ({
       user,
+      token: user ? getAccessToken() ?? 'active-session' : null,
       isAuthenticated: !!user,
       login,
       register,
@@ -197,7 +226,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [user, login, register, bootstrap, setSession, logout, changePassword, isLoading, hasRole, logoutReason]
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {inRouterContext && <RouterNavigationBridge navigateRef={navigateRef} locationRef={locationRef} />}
+      {children}
+    </AuthContext.Provider>
+  );
 };
 
 export const useAuth = () => {

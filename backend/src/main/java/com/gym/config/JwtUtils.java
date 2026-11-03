@@ -33,6 +33,9 @@ public class JwtUtils {
     @Value("${app.jwt.secret}")
     private String jwtSecret;
 
+    @Value("${app.jwt.issuer:apexgym-api}")
+    private String issuer = ISSUER;
+
     @Value("${app.jwt.access-expiration-ms:900000}")
     private long jwtAccessExpirationMs;
 
@@ -58,7 +61,7 @@ public class JwtUtils {
                 .collect(Collectors.toList());
 
         return Jwts.builder()
-                .issuer(ISSUER)
+                .issuer(issuer)
                 .id(UUID.randomUUID().toString())
                 .subject(userPrincipal.getUsername())
                 .claim(CLAIM_ROLES, roles)
@@ -90,7 +93,7 @@ public class JwtUtils {
      */
     public String generateRefreshToken(UserDetails userPrincipal, long tokenVersion, String tokenId) {
         return Jwts.builder()
-                .issuer(ISSUER)
+                .issuer(issuer)
                 .id(tokenId)
                 .subject(userPrincipal.getUsername())
                 .claim(CLAIM_TOKEN_TYPE, TOKEN_TYPE_REFRESH)
@@ -104,7 +107,7 @@ public class JwtUtils {
     public Claims getClaims(String token) {
         return Jwts.parser()
                 .verifyWith(getSigningKey())
-                .requireIssuer(ISSUER)
+                .requireIssuer(issuer)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
@@ -139,7 +142,7 @@ public class JwtUtils {
 
     public boolean validateJwtToken(String authToken) {
         try {
-            Jwts.parser().verifyWith(getSigningKey()).requireIssuer(ISSUER).build().parseSignedClaims(authToken);
+            Jwts.parser().verifyWith(getSigningKey()).requireIssuer(issuer).build().parseSignedClaims(authToken);
             return true;
         } catch (SecurityException | MalformedJwtException e) {
             log.warn("Invalid JWT signature or format: {}", e.getMessage());

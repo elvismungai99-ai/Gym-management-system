@@ -2,6 +2,7 @@ package com.gym.service;
 
 import com.gym.entity.Invoice;
 import com.gym.entity.InvoiceLineItem;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
@@ -16,6 +17,24 @@ public class PdfInvoiceGenerator {
 
     private static final DateTimeFormatter DATE_FORMATTER = DateTimeFormatter.ofPattern("MMM dd, yyyy HH:mm");
 
+    @Value("${gym.branding.header-title:APEXGYM FITNESS}")
+    private String headerTitle = "APEXGYM FITNESS";
+
+    @Value("${gym.branding.contact-line:Nairobi, Kenya | support@apexgym.co.ke}")
+    private String contactLine = "Nairobi, Kenya | support@apexgym.co.ke";
+
+    @Value("${gym.branding.tax-line:Official Electronic Membership Receipt}")
+    private String taxLine = "Official Electronic Membership Receipt";
+
+    @Value("${gym.branding.terms-line:All memberships include floor access and standard facilities. Fees are subject to gym policy.}")
+    private String termsLine = "All memberships include floor access and standard facilities. Fees are subject to gym policy.";
+
+    @Value("${gym.branding.billing-contact-line:For billing enquiries or freeze requests, visit the front desk or contact support.}")
+    private String billingContactLine = "For billing enquiries or freeze requests, visit the front desk or contact support.";
+
+    @Value("${gym.payment.currency:KES}")
+    private String defaultCurrency = "KES";
+
     public byte[] generateInvoicePdf(Invoice invoice) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         List<Long> offsets = new ArrayList<>();
@@ -27,7 +46,7 @@ public class PdfInvoiceGenerator {
         String invoiceNumber = escapePdfText(invoice.getInvoiceNumber());
         String issueDate = invoice.getIssueDate() != null ? invoice.getIssueDate().format(DATE_FORMATTER) : "N/A";
         String status = invoice.getStatus().name();
-        String currency = invoice.getCurrency() != null ? invoice.getCurrency() : "KES";
+        String currency = invoice.getCurrency() != null ? invoice.getCurrency() : defaultCurrency;
 
         // Build PDF Content Stream Instructions
         StringBuilder stream = new StringBuilder();
@@ -38,10 +57,10 @@ public class PdfInvoiceGenerator {
         // Header Accent Stripe
         stream.append("0.24 0.51 0.96 rg 0 736 595 4 re f\n");
 
-        // Gym Title & Tagline
-        stream.append("BT /F2 20 Tf 1 1 1 rg 40 788 Td (PULSE GYM & FITNESS) Tj ET\n");
-        stream.append("BT /F1 9 Tf 0.75 0.82 0.92 rg 40 770 Td (100 High Performance Way, Suite 400 | support@pulsefitness.com) Tj ET\n");
-        stream.append("BT /F1 8 Tf 0.60 0.70 0.85 rg 40 756 Td (VAT / Tax ID: US-884920192 | Authorized System Receipt) Tj ET\n");
+        // Gym Title & Tagline (from configuration)
+        stream.append("BT /F2 20 Tf 1 1 1 rg 40 788 Td (").append(escapePdfText(headerTitle)).append(") Tj ET\n");
+        stream.append("BT /F1 9 Tf 0.75 0.82 0.92 rg 40 770 Td (").append(escapePdfText(contactLine)).append(") Tj ET\n");
+        stream.append("BT /F1 8 Tf 0.60 0.70 0.85 rg 40 756 Td (").append(escapePdfText(taxLine)).append(") Tj ET\n");
 
         // Status Badge
         if ("PAID".equalsIgnoreCase(status)) {
@@ -127,8 +146,8 @@ public class PdfInvoiceGenerator {
         // Footer Section
         stream.append("0.85 0.88 0.94 RG 1 w 40 90 m 555 90 l S\n");
         stream.append("BT /F2 9 Tf 0.30 0.35 0.45 rg 40 72 Td (TERMS & POLICIES) Tj ET\n");
-        stream.append("BT /F1 8 Tf 0.45 0.50 0.60 rg 40 58 Td (All memberships include full floor access, locker rooms, and standard group sessions. Fees are non-refundable after 48h.) Tj ET\n");
-        stream.append("BT /F1 8 Tf 0.45 0.50 0.60 rg 40 46 Td (For questions, billing disputes, or freeze requests, visit the front desk or contact billing@pulsefitness.com) Tj ET\n");
+        stream.append("BT /F1 8 Tf 0.45 0.50 0.60 rg 40 58 Td (").append(escapePdfText(termsLine)).append(") Tj ET\n");
+        stream.append("BT /F1 8 Tf 0.45 0.50 0.60 rg 40 46 Td (").append(escapePdfText(billingContactLine)).append(") Tj ET\n");
         stream.append("BT /F2 8 Tf 0.24 0.51 0.96 rg 40 32 Td (ELECTRONIC RECEIPT VERIFICATION CODE: " +
                 invoice.getId().toString().toUpperCase() + ") Tj ET\n");
 

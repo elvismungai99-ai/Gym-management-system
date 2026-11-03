@@ -7,6 +7,7 @@ import com.gym.entity.*;
 import com.gym.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +35,12 @@ public class SubscriptionLifecycleService {
 
     /** Renewal reminder is emailed this many days before a membership ends (and on the day). */
     static final int REMINDER_DAYS_BEFORE = 3;
+
+    @Value("${gym.lifecycle.reminder-days-before:3}")
+    private int reminderDaysBefore = REMINDER_DAYS_BEFORE;
+
+    @Value("${gym.payment.currency:KES}")
+    private String currency = BillingService.CURRENCY;
 
     /**
      * Previews proration calculation for upgrading or changing a subscription.
@@ -80,8 +87,7 @@ public class SubscriptionLifecycleService {
     }
 
     /**
-     * Staff-recorded plan change paid in cash at the desk (or a free downgrade). M-Pesa
-     * upgrades go through MpesaPaymentService and call {@link #applyUpgrade} once confirmed.
+     * Plan change paid in cash or via M-Pesa confirmation code.
      */
     @Transactional
     public SubscriptionResponse upgradeWithCash(UUID subscriptionId, UpgradePlanRequest request, String actorEmail) {
@@ -90,7 +96,21 @@ public class SubscriptionLifecycleService {
         MembershipPlan newPlan = planRepository.findById(request.getNewPlanId())
                 .orElseThrow(() -> new ResourceNotFoundException("Target plan not found"));
         BigDecimal charge = previewProration(subscriptionId, request.getNewPlanId()).getNetChargeToday();
-        applyUpgrade(sub, newPlan, charge, PaymentMethod.CASH, null, actorEmail);
+
+        PaymentMethod method = request.getPaymentMethod() != null ? request.getPaymentMethod() : PaymentMethod.CASH;
+        String receipt = null;
+        if (method == PaymentMethod.MPESA && charge.compareTo(BigDecimal.ZERO) > 0) {
+            receipt = request.getMpesaReceipt() != null ? request.getMpesaReceipt().trim().toUpperCase() : "";
+            if (!receipt.matches("^[A-Z0-9]{10}$")) {
+                throw new IllegalArgumentException("Enter the 10-character M-Pesa confirmation code (e.g. QKJ4ABC123).");
+            }
+            if (paymentRepository.existsByPaymentMethodAndTransactionIdIgnoreCase(PaymentMethod.MPESA, receipt)) {
+                throw new BusinessRuleException("DUPLICATE_MPESA_RECEIPT",
+                        "M-Pesa code " + receipt + " has already been used for a payment.");
+            }
+        }
+
+        applyUpgrade(sub, newPlan, charge, method, receipt, actorEmail);
         return mapToSubscriptionResponse(sub);
     }
 
@@ -121,7 +141,7 @@ public class SubscriptionLifecycleService {
                     .gateway(method == PaymentMethod.MPESA ? "MPESA" : "CASH")
                     .transactionId(transactionId)
                     .status("COMPLETED")
-                    .currency(BillingService.CURRENCY)
+                    .currency(currency)
                     .notes("Plan change from " + previousPlanName + " to " + newPlan.getName())
                     .build());
 
@@ -133,7 +153,7 @@ public class SubscriptionLifecycleService {
                     .subtotal(newPlan.getPrice())
                     .discountAmount(credit)
                     .totalAmount(paid)
-                    .currency(BillingService.CURRENCY)
+                    .currency(currency)
                     .status(InvoiceStatus.PAID)
                     .paidAt(LocalDateTime.now())
                     .notes("Upgrade from " + previousPlanName + " to " + newPlan.getName())
@@ -167,8 +187,8 @@ public class SubscriptionLifecycleService {
         MemberSubscription saved = subscriptionRepository.save(sub);
 
         auditService.log("SUBSCRIPTION_PLAN_UPGRADE", "SUBSCRIPTION", saved.getId().toString(),
-                String.format("Changed plan from %s to %s. Charged KES %s via %s%s",
-                        previousPlanName, newPlan.getName(), paid, method, transactionId != null ? " [ref " + transactionId + "]" : ""),
+                String.format("Changed plan from %s to %s. Charged %s %s via %s%s",
+                        previousPlanName, newPlan.getName(), currency, paid, method, transactionId != null ? " [ref " + transactionId + "]" : ""),
                 actorEmail != null ? actorEmail : "SYSTEM", "MEMBER/STAFF");
         return payment;
     }
@@ -270,7 +290,7 @@ public class SubscriptionLifecycleService {
      * member entering their PIN, so there is no automatic charging: instead memberships
      * that ended are expired, finished freezes are lifted, and members are reminded to renew.
      */
-    @Scheduled(cron = "${gym.lifecycle.daily-cron:0 0 6 * * ?}", zone = "Africa/Nairobi")
+    @Scheduled(cron = "${gym.lifecycle.daily-cron:0 0 6 * * ?}", zone = "${gym.lifecycle.timezone:Africa/Nairobi}")
     @Transactional
     public void processDailyLifecycle() {
         LocalDate today = LocalDate.now();
@@ -290,7 +310,7 @@ public class SubscriptionLifecycleService {
 
         // 3. Renewal reminders: a few days before, and on the final day
         int reminded = 0;
-        for (LocalDate endDate : List.of(today.plusDays(REMINDER_DAYS_BEFORE), today)) {
+        for (LocalDate endDate : List.of(today.plusDays(reminderDaysBefore), today)) {
             for (MemberSubscription sub : subscriptionRepository.findByStatusAndEndDate(SubscriptionStatus.ACTIVE, endDate)) {
                 if (Boolean.TRUE.equals(sub.getCancelAtPeriodEnd()) || !Boolean.TRUE.equals(sub.getAutoRenew())) continue;
                 if (hasChainedRenewal(sub)) continue;

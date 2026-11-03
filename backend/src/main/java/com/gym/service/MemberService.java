@@ -7,6 +7,7 @@ import com.gym.dto.PagedResponse;
 import com.gym.entity.*;
 import com.gym.repository.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -31,6 +32,12 @@ public class MemberService {
     private final CheckInRepository checkInRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
+
+    @Value("${gym.member-code-prefix:GYM}")
+    private String memberCodePrefix = "GYM";
+
+    @Value("${gym.check-in.expiring-soon-days:7}")
+    private int expiringSoonDays = 7;
 
     @Transactional(readOnly = true)
     public List<MemberDetailResponse> getAllMembers() {
@@ -94,7 +101,7 @@ public class MemberService {
             trainer = userRepository.findById(request.getAssignedTrainerId()).orElse(null);
         }
 
-        String memberCode = "GYM-" + (1000 + (Math.abs(savedUser.getId().hashCode()) % 9000));
+        String memberCode = memberCodePrefix + "-" + (1000 + (Math.abs(savedUser.getId().hashCode()) % 9000));
 
         MemberProfile profile = MemberProfile.builder()
                 .user(savedUser)
@@ -152,7 +159,7 @@ public class MemberService {
                 status = "EXPIRED";
             } else {
                 daysRemaining = ChronoUnit.DAYS.between(today, endDate);
-                status = daysRemaining <= 7 ? "EXPIRING_SOON" : "ACTIVE";
+                status = daysRemaining <= expiringSoonDays ? "EXPIRING_SOON" : "ACTIVE";
             }
         }
 

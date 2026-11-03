@@ -1,20 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { dashboardApi, billingApi, memberApi, staffApi, auditApi, webhookApi, getErrorMessage } from '../../api/client';
+import { dashboardApi, billingApi, memberApi, staffApi, auditApi, webhookApi, checkInApi, getErrorMessage } from '../../api/client';
 import { useToast } from '../../components/ui/Toast';
-import { useConfirm } from '../../components/ui/ConfirmDialog';
 import {
   DashboardStats,
   MembershipPlan,
   PaymentResponse,
   MemberDetailResponse,
   StaffResponse,
-  StaffInvitationResponse,
   AuditLogResponse,
   SubscriptionResponse,
   InvoiceResponse,
   MpesaPaymentStatusResponse,
   WebhookEventResponse,
   ProrationPreviewResponse,
+  AttendanceRegisterResponse,
   Role,
   UserStatus,
 } from '../../types';
@@ -22,7 +21,7 @@ import { StatusBadge } from '../../components/Badge';
 import { Avatar } from '../../components/ui/Avatar';
 import { MpesaPayment } from '../../components/payments/MpesaPayment';
 import { usePaymentOptions } from '../../hooks/usePaymentOptions';
-import { formatCurrency } from '../../utils/format';
+import { formatCurrency, formatTime } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
 import {
   Users,
@@ -33,11 +32,7 @@ import {
   Receipt,
   Layers,
   ShieldCheck,
-  UserPlus,
   FileText,
-  RefreshCw,
-  Trash2,
-  Copy,
   ChevronLeft,
   ChevronRight,
   Search,
@@ -53,15 +48,22 @@ import {
   ArrowUpRight,
   Eye,
   Smartphone,
+  ClipboardCheck,
+  CheckSquare,
+  Square,
+  LogOut,
 } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
   const { user } = useAuth();
   const toast = useToast();
-  const confirm = useConfirm();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
-  const [activeTab, setActiveTab] = useState<'members' | 'staff' | 'plans' | 'payments' | 'audit'>('members');
+  const [activeTab, setActiveTab] = useState<'members' | 'register' | 'staff' | 'plans' | 'payments' | 'audit'>('members');
+
+  // Attendance register & value-for-money state
+  const [registerData, setRegisterData] = useState<AttendanceRegisterResponse | null>(null);
+  const [busyRegisterId, setBusyRegisterId] = useState<string | null>(null);
 
   // Members state
   const [members, setMembers] = useState<MemberDetailResponse[]>([]);
@@ -80,13 +82,6 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Staff state
   const [staffList, setStaffList] = useState<StaffResponse[]>([]);
-  const [invitations, setInvitations] = useState<StaffInvitationResponse[]>([]);
-  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteFirstName, setInviteFirstName] = useState('');
-  const [inviteLastName, setInviteLastName] = useState('');
-  const [inviteRole, setInviteRole] = useState<Role>('ROLE_TRAINER');
-  const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   // Audit logs state
   const [auditLogs, setAuditLogs] = useState<AuditLogResponse[]>([]);
@@ -129,7 +124,8 @@ export const AdminDashboardPage: React.FC = () => {
   const [isUpgradeModalOpen, setIsUpgradeModalOpen] = useState(false);
   const [subToUpgrade, setSubToUpgrade] = useState<SubscriptionResponse | null>(null);
   const [upgradeTargetPlanId, setUpgradeTargetPlanId] = useState('');
-  const [upgradeMethod, setUpgradeMethod] = useState<'CASH' | 'MPESA'>('CASH');
+  const [upgradeMethod, setUpgradeMethod] = useState<'CASH' | 'MPESA_CODE' | 'MPESA_PROMPT'>('CASH');
+  const [upgradeMpesaCode, setUpgradeMpesaCode] = useState('');
   const [prorationPreview, setProrationPreview] = useState<ProrationPreviewResponse | null>(null);
   const [isProrationLoading, setIsProrationLoading] = useState(false);
 
@@ -141,27 +137,26 @@ export const AdminDashboardPage: React.FC = () => {
   const [counterMpesaCode, setCounterMpesaCode] = useState('');
   const [counterPaymentNotes, setCounterPaymentNotes] = useState('');
 
-  // Feedback states
-  const [actionMessage, setActionMessage] = useState('');
-  const [actionError, setActionError] = useState('');
-
-  // Plan creation state
+  // Super Admin plan creation / price setting state
   const [isPlanModalOpen, setIsPlanModalOpen] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
   const [newPlan, setNewPlan] = useState({
     name: '',
     description: '',
-    durationDays: 30,
-    price: 49.99,
+    durationDays: '',
+    price: '',
     isPopular: false,
   });
 
   useEffect(() => {
     loadDashboardStats();
     loadPlans();
+    loadStaff();
   }, []);
 
   useEffect(() => {
     if (activeTab === 'members') loadMembers();
+    if (activeTab === 'register') loadRegister();
     if (activeTab === 'payments') {
       loadPayments();
       if (revenueSubTab === 'invoices') loadInvoices();
@@ -172,6 +167,58 @@ export const AdminDashboardPage: React.FC = () => {
     if (activeTab === 'staff') loadStaff();
     if (activeTab === 'audit') loadAuditLogs();
   }, [activeTab, revenueSubTab, memberPage, memberStatusFilter, paymentPage, invoicePage, subPage, webhookPage, auditPage]);
+
+  const loadRegister = async () => {
+    try {
+      const reg = await checkInApi.getRegister();
+      setRegisterData(reg);
+    } catch (err) {
+      toast.error('Failed to load attendance register', getErrorMessage(err));
+    }
+  };
+
+  const handleRegisterTrainerClockIn = async (trainerId: string, fullName: string) => {
+    if (busyRegisterId) return;
+    setBusyRegisterId(trainerId);
+    try {
+      await checkInApi.clockInTrainer(trainerId, 'Admin dashboard attendance register');
+      toast.success('Trainer clocked in', `${fullName} ticked in on today's attendance register.`);
+      loadRegister();
+    } catch (err) {
+      toast.error('Failed to clock in trainer', getErrorMessage(err));
+    } finally {
+      setBusyRegisterId(null);
+    }
+  };
+
+  const handleRegisterTrainerClockOut = async (trainerId: string, fullName: string) => {
+    if (busyRegisterId) return;
+    setBusyRegisterId(trainerId);
+    try {
+      await checkInApi.clockOutTrainer(trainerId);
+      toast.success('Trainer clocked out', `${fullName} clocked out for today.`);
+      loadRegister();
+    } catch (err) {
+      toast.error('Failed to clock out trainer', getErrorMessage(err));
+    } finally {
+      setBusyRegisterId(null);
+    }
+  };
+
+  const handleRegisterMemberCheckIn = async (memberProfileId: string, fullName: string) => {
+    if (busyRegisterId) return;
+    setBusyRegisterId(memberProfileId);
+    try {
+      await checkInApi.checkIn(memberProfileId, { notes: 'Admin attendance register tick' });
+      toast.success('Member checked in', `${fullName} ticked in on today's attendance register.`);
+      loadRegister();
+      loadDashboardStats();
+    } catch (err) {
+      toast.error('Failed to check in member', getErrorMessage(err));
+    } finally {
+      setBusyRegisterId(null);
+    }
+  };
 
   const loadDashboardStats = async () => {
     try {
@@ -277,9 +324,8 @@ export const AdminDashboardPage: React.FC = () => {
   const handleDownloadInvoicePdf = async (invoiceId: string, invoiceNumber: string) => {
     try {
       await billingApi.downloadInvoicePdf(invoiceId, invoiceNumber);
-      setActionMessage(`Downloaded official PDF for Invoice ${invoiceNumber}`);
     } catch (err: any) {
-      setActionError('Failed to generate or download invoice PDF.');
+      toast.error('Failed to download invoice PDF', getErrorMessage(err));
     }
   };
 
@@ -302,22 +348,22 @@ export const AdminDashboardPage: React.FC = () => {
         reason: freezeReason,
       });
       setIsFreezeModalOpen(false);
-      setActionMessage(`Subscription for ${subToFreeze.memberName} has been frozen. Active days are preserved.`);
+      toast.success('Subscription frozen', `Active days for ${subToFreeze.memberName} are preserved.`);
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to freeze subscription.'));
+      toast.error('Failed to freeze subscription', getErrorMessage(err));
     }
   };
 
   const handleUnfreezeSubscription = async (sub: SubscriptionResponse) => {
     try {
       await billingApi.unfreezeSubscription(sub.id);
-      setActionMessage(`Subscription for ${sub.memberName} restored to ACTIVE and end date extended.`);
+      toast.success('Subscription restored', `${sub.memberName}'s subscription is now ACTIVE.`);
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to unfreeze subscription.'));
+      toast.error('Failed to unfreeze subscription', getErrorMessage(err));
     }
   };
 
@@ -337,11 +383,11 @@ export const AdminDashboardPage: React.FC = () => {
         reason: cancelReason,
       });
       setIsCancelModalOpen(false);
-      setActionMessage(`Subscription for ${subToCancel.memberName} cancelled.`);
+      toast.success('Subscription cancelled', `Subscription for ${subToCancel.memberName} updated.`);
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to cancel subscription.'));
+      toast.error('Failed to cancel subscription', getErrorMessage(err));
     }
   };
 
@@ -351,6 +397,7 @@ export const AdminDashboardPage: React.FC = () => {
     const initialTargetId = otherPlan ? otherPlan.id : plans[0]?.id || '';
     setUpgradeTargetPlanId(initialTargetId);
     setUpgradeMethod('CASH');
+    setUpgradeMpesaCode('');
     setIsUpgradeModalOpen(true);
     if (initialTargetId) {
       fetchProrationPreview(sub.id, initialTargetId);
@@ -373,16 +420,22 @@ export const AdminDashboardPage: React.FC = () => {
     e.preventDefault();
     if (!subToUpgrade || !upgradeTargetPlanId) return;
     try {
+      const isMpesa = upgradeMethod === 'MPESA_CODE';
       await billingApi.upgradePlanWithCash(subToUpgrade.id, {
         newPlanId: upgradeTargetPlanId,
+        paymentMethod: isMpesa ? 'MPESA' : 'CASH',
+        mpesaReceipt: isMpesa ? upgradeMpesaCode.trim().toUpperCase() : undefined,
       });
       setIsUpgradeModalOpen(false);
-      setActionMessage(`Plan changed for ${subToUpgrade.memberName}. Cash payment recorded.`);
+      toast.success(
+        'Subscription upgraded',
+        `Plan changed for ${subToUpgrade.memberName}. ${isMpesa ? 'M-Pesa' : 'Cash'} payment recorded.`
+      );
       loadSubscriptions();
       loadInvoices();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to execute plan upgrade.'));
+      toast.error('Failed to execute plan upgrade', getErrorMessage(err));
     }
   };
 
@@ -401,9 +454,19 @@ export const AdminDashboardPage: React.FC = () => {
   };
 
 
-  const handleOpenRecordPayment = () => {
-    if (members.length > 0) {
-      setCounterPaymentMemberId(members[0].memberProfileId);
+  const handleOpenRecordPayment = async () => {
+    let currentMembers = members;
+    if (currentMembers.length === 0) {
+      try {
+        const paged = await memberApi.getAll({ page: 0, size: 50 });
+        currentMembers = paged.content;
+        setMembers(currentMembers);
+      } catch {
+        // Ignore
+      }
+    }
+    if (currentMembers.length > 0) {
+      setCounterPaymentMemberId(currentMembers[0].memberProfileId);
     }
     if (plans.length > 0) {
       setCounterPaymentPlanId(plans[0].id);
@@ -427,24 +490,20 @@ export const AdminDashboardPage: React.FC = () => {
         notes: counterPaymentNotes,
       });
       setIsPaymentModalOpen(false);
-      setActionMessage('Payment recorded and formal invoice generated.');
+      toast.success('Payment recorded', 'Formal invoice generated.');
       loadPayments();
       loadInvoices();
       loadSubscriptions();
       loadDashboardStats();
     } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to record payment.'));
+      toast.error('Failed to record payment', getErrorMessage(err));
     }
   };
 
   const loadStaff = async () => {
     try {
-      const [staffData, invitesData] = await Promise.all([
-        staffApi.getAll(),
-        staffApi.getInvitations(),
-      ]);
+      const staffData = await staffApi.getAll();
       setStaffList(staffData);
-      setInvitations(invitesData);
     } catch (err) {
       toast.error('Failed to load staff data', getErrorMessage(err));
     }
@@ -489,62 +548,24 @@ export const AdminDashboardPage: React.FC = () => {
     loadAuditLogs();
   };
 
-  const handleInviteStaff = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setActionError('');
-    setActionMessage('');
-    try {
-      const invite = await staffApi.invite({
-        email: inviteEmail,
-        firstName: inviteFirstName,
-        lastName: inviteLastName,
-        role: inviteRole,
-      });
-
-      setIsInviteModalOpen(false);
-      setInviteEmail('');
-      setInviteFirstName('');
-      setInviteLastName('');
-      setActionMessage(`Invitation sent to ${invite.email} for role ${invite.role.replace('ROLE_', '')}`);
-      loadStaff();
-    } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to dispatch staff invitation.'));
-    }
-  };
-
-  const handleRevokeInvitation = async (id: string) => {
-    const ok = await confirm({
-      title: 'Revoke invitation?',
-      message: 'The invitation link will stop working immediately. You can send a new invitation later.',
-      confirmLabel: 'Revoke',
-    });
-    if (!ok) return;
-    try {
-      await staffApi.revokeInvitation(id);
-      setActionMessage('Invitation revoked.');
-      loadStaff();
-    } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to revoke invitation.'));
-    }
-  };
-
-  const handleResendInvitation = async (id: string) => {
-    try {
-      await staffApi.resendInvitation(id);
-      setActionMessage('Invitation refreshed and resent.');
-      loadStaff();
-    } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to resend invitation.'));
-    }
-  };
-
   const handleUpdateStaffRole = async (staffId: string, newRole: Role) => {
     try {
       await staffApi.updateRole(staffId, newRole);
-      setActionMessage('Staff role successfully updated.');
+      toast.success('Staff role updated');
       loadStaff();
     } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to update staff role.'));
+      toast.error('Failed to update staff role', getErrorMessage(err));
+    }
+  };
+
+  const handleAuthorizeStaff = async (staffId: string, fullName: string, role: Role) => {
+    try {
+      await staffApi.authorize(staffId);
+      const roleLabel = role === 'ROLE_ADMIN' ? 'Admin / Front Office' : 'Trainer';
+      toast.success('Staff authorized', `${fullName} (${roleLabel}) is now ACTIVE.`);
+      loadStaff();
+    } catch (err: any) {
+      toast.error('Failed to authorize staff account', getErrorMessage(err));
     }
   };
 
@@ -552,36 +573,90 @@ export const AdminDashboardPage: React.FC = () => {
     const newStatus: UserStatus = currentStatus === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
     try {
       await staffApi.updateStatus(staffId, newStatus);
-      setActionMessage(`Staff status updated to ${newStatus}.`);
+      toast.success(`Staff status updated to ${newStatus}`);
       loadStaff();
     } catch (err: any) {
-      setActionError(getErrorMessage(err, 'Failed to update staff status.'));
+      toast.error('Failed to update staff status', getErrorMessage(err));
     }
   };
 
-  const copyInviteLink = (token: string) => {
-    const link = `${window.location.origin}/accept-invite?token=${token}`;
-    navigator.clipboard.writeText(link);
-    setCopiedToken(token);
-    setTimeout(() => setCopiedToken(null), 3000);
+  const handleOpenCreatePlan = () => {
+    setEditingPlanId(null);
+    setNewPlan({
+      name: '',
+      description: '',
+      durationDays: '',
+      price: '',
+      isPopular: false,
+    });
+    setIsPlanModalOpen(true);
+  };
+
+  const handleOpenEditPlan = (plan: MembershipPlan) => {
+    setEditingPlanId(plan.id);
+    setNewPlan({
+      name: plan.name,
+      description: plan.description || '',
+      durationDays: String(plan.durationDays),
+      price: String(plan.price),
+      isPopular: Boolean(plan.isPopular),
+    });
+    setIsPlanModalOpen(true);
   };
 
   const handleCreatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    const durationDays = parseInt(newPlan.durationDays, 10);
+    const price = parseFloat(newPlan.price);
+    if (!durationDays || durationDays < 1 || !price || price < 1) {
+      toast.error('Invalid plan details', 'Enter a valid duration in days and price in KES.');
+      return;
+    }
     try {
-      await billingApi.createPlan(newPlan);
+      if (editingPlanId) {
+        await billingApi.updatePlan(editingPlanId, {
+          name: newPlan.name.trim(),
+          description: newPlan.description.trim(),
+          durationDays,
+          price,
+          isPopular: newPlan.isPopular,
+          isActive: true,
+        });
+        toast.success('Plan updated', `"${newPlan.name.trim()}" set to ${formatCurrency(price)}.`);
+      } else {
+        await billingApi.createPlan({
+          name: newPlan.name.trim(),
+          description: newPlan.description.trim(),
+          durationDays,
+          price,
+          isPopular: newPlan.isPopular,
+        });
+        toast.success('Plan created', `"${newPlan.name.trim()}" created at ${formatCurrency(price)}.`);
+      }
       setIsPlanModalOpen(false);
+      setEditingPlanId(null);
       setNewPlan({
         name: '',
         description: '',
-        durationDays: 30,
-        price: 49.99,
+        durationDays: '',
+        price: '',
         isPopular: false,
       });
       loadPlans();
       loadDashboardStats();
     } catch (err) {
-      toast.error('Failed to create plan', getErrorMessage(err));
+      toast.error(editingPlanId ? 'Failed to update plan' : 'Failed to create plan', getErrorMessage(err));
+    }
+  };
+
+  const handleDeactivatePlan = async (plan: MembershipPlan) => {
+    try {
+      await billingApi.deactivatePlan(plan.id);
+      toast.success('Plan deactivated', `"${plan.name}" has been deactivated.`);
+      loadPlans();
+      loadDashboardStats();
+    } catch (err) {
+      toast.error('Failed to deactivate plan', getErrorMessage(err));
     }
   };
 
@@ -593,27 +668,9 @@ export const AdminDashboardPage: React.FC = () => {
       <div>
         <h1 className="text-3xl font-extrabold text-white tracking-tight">Admin & Operations Dashboard</h1>
         <p className="text-slate-400 text-sm mt-1">
-          High-level operational metrics, membership subscriptions, staff oversight, and security audit ledger
+          Operational metrics, membership subscriptions, staff management, and audit logs
         </p>
       </div>
-
-      {/* Notifications */}
-      {actionMessage && (
-        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold flex items-center justify-between">
-          <span>{actionMessage}</span>
-          <button onClick={() => setActionMessage('')} className="text-emerald-400 hover:text-emerald-300">
-            ✕
-          </button>
-        </div>
-      )}
-      {actionError && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs font-semibold flex items-center justify-between">
-          <span>{actionError}</span>
-          <button onClick={() => setActionError('')} className="text-rose-400 hover:text-rose-300">
-            ✕
-          </button>
-        </div>
-      )}
 
       {/* KPI Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
@@ -678,13 +735,28 @@ export const AdminDashboardPage: React.FC = () => {
         </button>
 
         <button
+          onClick={() => setActiveTab('register')}
+          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'register' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-white'
+          }`}
+        >
+          <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+          <span>Attendance Register & Value</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('staff')}
           className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 whitespace-nowrap transition-colors ${
             activeTab === 'staff' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-white'
           }`}
         >
           <ShieldCheck className="w-4 h-4 text-purple-400" />
-          <span>Staff Team ({staffList.length})</span>
+          <span>Staff & Authorizations ({staffList.length})</span>
+          {staffList.some((s) => s.status === 'PENDING_APPROVAL') && (
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+              {staffList.filter((s) => s.status === 'PENDING_APPROVAL').length}
+            </span>
+          )}
         </button>
 
         <button
@@ -841,22 +913,287 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* 2. STAFF MANAGEMENT & INVITATIONS */}
+      {/* 1B. ATTENDANCE REGISTER & VALUE FOR MONEY MONITOR */}
+      {activeTab === 'register' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Register Date</p>
+              <p className="text-xl font-extrabold text-white mt-1">{registerData?.date ?? 'Today'}</p>
+            </div>
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Trainers Present</p>
+              <p className="text-xl font-extrabold text-emerald-400 mt-1">
+                {registerData ? `${registerData.presentTrainers} / ${registerData.totalTrainers}` : '--'}
+              </p>
+            </div>
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Members Present</p>
+              <p className="text-xl font-extrabold text-blue-400 mt-1">
+                {registerData ? `${registerData.presentMembers} / ${registerData.totalMembers}` : '--'}
+              </p>
+            </div>
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Value-for-Money Tracking</p>
+              <p className="text-xs text-slate-300 mt-1">
+                Monitors trainer clock-ins, member attendance rate %, and effective KES cost per visit.
+              </p>
+            </div>
+          </div>
+
+          {/* Trainer Register */}
+          <div className="glass-panel p-6 rounded-2xl border border-slate-800 space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+                <span>Trainer Clock-In Register</span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Daily shift attendance and monthly activity record for gym trainers.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-300">
+                <thead className="bg-slate-900/80 uppercase text-[11px] font-semibold text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="p-3">Tick</th>
+                    <th className="p-3">Trainer</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Clock-In</th>
+                    <th className="p-3">Clock-Out</th>
+                    <th className="p-3">Monthly Days</th>
+                    <th className="p-3">Assigned Clients</th>
+                    <th className="p-3 text-right">{isSuperAdmin ? 'Shift Activity' : 'Action'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {!registerData || registerData.trainers.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-6 text-center text-slate-500">
+                        No trainers registered yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    registerData.trainers.map((tr) => (
+                      <tr key={tr.trainerId} className="hover:bg-slate-900/40">
+                        <td className="p-3">
+                          {tr.checkedInToday ? (
+                            <CheckSquare className="w-5 h-5 text-emerald-400" />
+                          ) : (
+                            <Square className="w-5 h-5 text-slate-600" />
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <p className="font-bold text-white">{tr.fullName}</p>
+                          <p className="text-[11px] text-slate-400">{tr.email}</p>
+                        </td>
+                        <td className="p-3">
+                          <StatusBadge status={tr.status} />
+                        </td>
+                        <td className="p-3 font-mono text-emerald-400">
+                          {tr.checkInTime ? formatTime(tr.checkInTime) : '--'}
+                        </td>
+                        <td className="p-3 font-mono text-slate-300">
+                          {tr.checkOutTime ? formatTime(tr.checkOutTime) : '--'}
+                        </td>
+                        <td className="p-3 font-bold text-white">{tr.monthlyClockIns} days</td>
+                        <td className="p-3 text-slate-300">{tr.assignedMembersCount} members</td>
+                        <td className="p-3 text-right">
+                          {isSuperAdmin ? (
+                            !tr.checkedInToday ? (
+                              <span className="text-[11px] text-slate-500 font-medium">Not clocked in yet</span>
+                            ) : !tr.checkOutTime ? (
+                              <span className="text-[11px] text-emerald-400 font-semibold">On shift (Clocked in)</span>
+                            ) : (
+                              <span className="text-[11px] text-emerald-400 font-semibold">Completed shift</span>
+                            )
+                          ) : !tr.checkedInToday ? (
+                            <button
+                              type="button"
+                              disabled={busyRegisterId === tr.trainerId || tr.status !== 'ACTIVE'}
+                              onClick={() => handleRegisterTrainerClockIn(tr.trainerId, tr.fullName)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-40 inline-flex items-center gap-1.5"
+                            >
+                              <CheckSquare className="w-3.5 h-3.5" />
+                              <span>Tick Clock-In</span>
+                            </button>
+                          ) : !tr.checkOutTime ? (
+                            <button
+                              type="button"
+                              disabled={busyRegisterId === tr.trainerId}
+                              onClick={() => handleRegisterTrainerClockOut(tr.trainerId, tr.fullName)}
+                              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 font-semibold disabled:opacity-40 inline-flex items-center gap-1.5"
+                            >
+                              <LogOut className="w-3.5 h-3.5" />
+                              <span>Clock Out</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-emerald-400 font-semibold">Completed shift</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Member Register & Value for Money */}
+          <div className="glass-panel p-6 rounded-2xl border border-slate-800 space-y-4">
+            <div>
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <TrendingUp className="w-4 h-4 text-blue-400" />
+                <span>Gym Members Attendance Register & Value-for-Money</span>
+              </h3>
+              <p className="text-xs text-slate-400">
+                Daily member check-in log, attendance frequency, and effective cost per visit.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-300">
+                <thead className="bg-slate-900/80 uppercase text-[11px] font-semibold text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="p-3">Tick</th>
+                    <th className="p-3">Member</th>
+                    <th className="p-3">Plan & Status</th>
+                    <th className="p-3">Clock-In Today</th>
+                    <th className="p-3">Plan Visits</th>
+                    <th className="p-3">Attendance Rate</th>
+                    <th className="p-3">Value (Cost / Visit)</th>
+                    <th className="p-3 text-right">{isSuperAdmin ? 'Attendance Activity' : 'Action'}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {!registerData || registerData.members.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-6 text-center text-slate-500">
+                        No members registered yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    registerData.members.map((m) => (
+                      <tr key={m.memberProfileId} className="hover:bg-slate-900/40">
+                        <td className="p-3">
+                          {m.checkedInToday ? (
+                            <CheckSquare className="w-5 h-5 text-emerald-400" />
+                          ) : (
+                            <Square className="w-5 h-5 text-slate-600" />
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <p className="font-bold text-white">{m.fullName}</p>
+                          <p className="text-[11px] text-slate-400 font-mono">{m.memberCode}</p>
+                        </td>
+                        <td className="p-3">
+                          <div className="flex items-center gap-2">
+                            <StatusBadge status={m.subscriptionStatus} />
+                            <span className="text-slate-300">{m.planName}</span>
+                          </div>
+                        </td>
+                        <td className="p-3 font-mono text-emerald-400">
+                          {m.todayCheckInTime ? formatTime(m.todayCheckInTime) : '--'}
+                        </td>
+                        <td className="p-3 font-bold text-white">
+                          {m.subscriptionCheckIns} visits{' '}
+                          <span className="text-slate-500 font-normal">({m.totalCheckIns} total)</span>
+                        </td>
+                        <td className="p-3 font-semibold text-blue-400">{m.attendanceRatePercent}%</td>
+                        <td className="p-3 font-semibold text-emerald-300">
+                          {m.planPrice > 0 ? `${formatCurrency(m.costPerVisit)} / visit` : '--'}
+                        </td>
+                        <td className="p-3 text-right">
+                          {isSuperAdmin ? (
+                            m.checkedInToday ? (
+                              <span className="text-[11px] text-emerald-400 font-semibold">Present today</span>
+                            ) : (
+                              <span className="text-[11px] text-slate-500 font-medium">Not checked in today</span>
+                            )
+                          ) : !m.checkedInToday ? (
+                            <button
+                              type="button"
+                              disabled={busyRegisterId === m.memberProfileId || !m.accessGranted}
+                              onClick={() => handleRegisterMemberCheckIn(m.memberProfileId, m.fullName)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-40 inline-flex items-center gap-1.5"
+                            >
+                              <CheckSquare className="w-3.5 h-3.5" />
+                              <span>Tick In</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-emerald-400 font-semibold">Present today</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. STAFF MANAGEMENT & ACCOUNT AUTHORIZATIONS */}
       {activeTab === 'staff' && (
         <div className="space-y-6">
-          <div className="flex justify-between items-center">
-            <div>
-              <h3 className="text-base font-bold text-white">Gym Staff Roster</h3>
-              <p className="text-xs text-slate-400">Manage trainers and administrators with role assignment and status control.</p>
-            </div>
-            <button
-              onClick={() => setIsInviteModalOpen(true)}
-              className="px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-semibold rounded-xl flex items-center space-x-2 shadow-lg shadow-blue-600/20"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>Invite Staff Member</span>
-            </button>
+          <div>
+            <h3 className="text-base font-bold text-white">Gym Staff Roster & Account Authorizations</h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Manage active staff accounts and pending role approvals.
+            </p>
           </div>
+
+          {staffList.some((s) => s.status === 'PENDING_APPROVAL') && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3">
+              <div className="flex items-center gap-2 text-amber-300 text-xs font-bold uppercase tracking-wider">
+                <AlertCircle className="w-4 h-4" />
+                <span>Pending Staff Authorizations</span>
+              </div>
+              <div className="space-y-2">
+                {staffList
+                  .filter((s) => s.status === 'PENDING_APPROVAL')
+                  .map((s) => {
+                    const canAuthorize =
+                      (isSuperAdmin && s.role === 'ROLE_ADMIN') ||
+                      (!isSuperAdmin && user?.role === 'ROLE_ADMIN' && s.role === 'ROLE_TRAINER');
+                    return (
+                      <div
+                        key={s.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 rounded-xl bg-slate-900/80 border border-slate-800 text-xs"
+                      >
+                        <div>
+                          <p className="font-bold text-white">
+                            {s.fullName}{' '}
+                            <span className="ml-2 px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 font-mono text-[10px]">
+                              {s.role === 'ROLE_ADMIN' ? 'ADMIN / FRONT OFFICE' : 'TRAINER'}
+                            </span>
+                          </p>
+                          <p className="text-slate-400 text-[11px] mt-0.5">{s.email}</p>
+                        </div>
+                        <div>
+                          {canAuthorize ? (
+                            <button
+                              type="button"
+                              onClick={() => handleAuthorizeStaff(s.id, s.fullName, s.role)}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-lg shadow-emerald-600/20 inline-flex items-center gap-1.5"
+                            >
+                              <CheckCircle className="w-3.5 h-3.5" />
+                              <span>Authorize {s.role === 'ROLE_ADMIN' ? 'Admin / Front Office' : 'Trainer'}</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-amber-300 font-medium">
+                              {s.role === 'ROLE_ADMIN'
+                                ? 'Authorized by Super Administrator only'
+                                : 'Authorized by Admin / Front Office only'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
 
           {/* Active Staff Table */}
           <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
@@ -872,204 +1209,165 @@ export const AdminDashboardPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
-                  {staffList.map((s) => (
-                    <tr key={s.id} className="hover:bg-slate-900/40">
-                      <td className="p-4 flex items-center space-x-3">
-                        <div className="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-bold text-blue-400">
-                          {s.firstName[0]}
-                          {s.lastName[0]}
-                        </div>
-                        <div>
-                          <p className="font-bold text-white text-sm">{s.fullName}</p>
-                          <p className="text-slate-500 text-[11px]">{s.email}</p>
-                        </div>
-                      </td>
-                      <td className="p-4">
-                        <span
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
-                            s.role === 'ROLE_SUPER_ADMIN'
-                              ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                              : s.role === 'ROLE_ADMIN'
-                              ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
-                              : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
-                          }`}
-                        >
-                          {s.role.replace('ROLE_', '')}
-                        </span>
-                      </td>
-                      <td className="p-4">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            s.status === 'ACTIVE'
-                              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                              : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
-                          }`}
-                        >
-                          {s.status}
-                        </span>
-                      </td>
-                      <td className="p-4 text-slate-400">
-                        {s.lastLoginAt ? new Date(s.lastLoginAt).toLocaleString() : 'Never logged in'}
-                      </td>
-                      <td className="p-4 text-right space-x-2">
-                        {isSuperAdmin && s.role !== 'ROLE_SUPER_ADMIN' && (
-                          <select
-                            value={s.role}
-                            onChange={(e) => handleUpdateStaffRole(s.id, e.target.value as Role)}
-                            className="bg-slate-900 border border-slate-700 text-xs rounded-lg px-2 py-1 text-slate-300 focus:outline-none"
-                          >
-                            <option value="ROLE_TRAINER">Trainer</option>
-                            <option value="ROLE_ADMIN">Admin</option>
-                          </select>
-                        )}
-                        {s.role !== 'ROLE_SUPER_ADMIN' && (
-                          <button
-                            onClick={() => handleToggleStaffStatus(s.id, s.status)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
-                              s.status === 'ACTIVE'
-                                ? 'border-rose-500/30 text-rose-400 hover:bg-rose-500/10'
-                                : 'border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10'
+                  {staffList.map((s) => {
+                    const canManage =
+                      (isSuperAdmin && s.role === 'ROLE_ADMIN') ||
+                      (!isSuperAdmin && user?.role === 'ROLE_ADMIN' && s.role === 'ROLE_TRAINER');
+                    return (
+                      <tr key={s.id} className="hover:bg-slate-900/40">
+                        <td className="p-4 flex items-center space-x-3">
+                          <div className="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center font-bold text-blue-400">
+                            {s.firstName[0]}
+                            {s.lastName[0]}
+                          </div>
+                          <div>
+                            <p className="font-bold text-white text-sm">{s.fullName}</p>
+                            <p className="text-slate-500 text-[11px]">{s.email}</p>
+                          </div>
+                        </td>
+                        <td className="p-4">
+                          <span
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                              s.role === 'ROLE_SUPER_ADMIN'
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : s.role === 'ROLE_ADMIN'
+                                ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30'
+                                : 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
                             }`}
                           >
-                            {s.status === 'ACTIVE' ? 'Suspend' : 'Activate'}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Pending Invitations Section */}
-          <div className="space-y-3 pt-4">
-            <h4 className="text-sm font-bold text-white flex items-center space-x-2">
-              <UserPlus className="w-4 h-4 text-blue-400" />
-              <span>Invitations Dispatched ({invitations.length})</span>
-            </h4>
-
-            <div className="glass-panel rounded-2xl border border-slate-800/80 overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm text-slate-300">
-                  <thead className="bg-slate-900/80 text-xs font-semibold uppercase text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="p-4">Invited Person</th>
-                      <th className="p-4">Invited Role</th>
-                      <th className="p-4">Status</th>
-                      <th className="p-4">Invited By</th>
-                      <th className="p-4">Expires</th>
-                      <th className="p-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60 font-medium text-xs">
-                    {invitations.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="p-6 text-center text-slate-500">
-                          No pending staff invitations.
+                            {s.role.replace('ROLE_', '')}
+                          </span>
                         </td>
-                      </tr>
-                    ) : (
-                      invitations.map((inv) => (
-                        <tr key={inv.id} className="hover:bg-slate-900/40">
-                          <td className="p-4">
-                            <p className="font-bold text-white">
-                              {inv.firstName} {inv.lastName}
-                            </p>
-                            <p className="text-slate-500 text-[11px]">{inv.email}</p>
-                          </td>
-                          <td className="p-4">
-                            <span className="font-mono text-blue-400">{inv.role.replace('ROLE_', '')}</span>
-                          </td>
-                          <td className="p-4">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                inv.status === 'PENDING'
-                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                                  : inv.status === 'ACCEPTED'
-                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                                  : 'bg-slate-800 text-slate-400'
+                        <td className="p-4">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              s.status === 'ACTIVE'
+                                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                                : s.status === 'PENDING_APPROVAL'
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : 'bg-rose-500/20 text-rose-400 border border-rose-500/30'
+                            }`}
+                          >
+                            {s.status}
+                          </span>
+                        </td>
+                        <td className="p-4 text-slate-400">
+                          {s.lastLoginAt ? new Date(s.lastLoginAt).toLocaleString() : 'Never logged in'}
+                        </td>
+                        <td className="p-4 text-right space-x-2">
+                          {s.status === 'PENDING_APPROVAL' && canManage && (
+                            <button
+                              onClick={() => handleAuthorizeStaff(s.id, s.fullName, s.role)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+                            >
+                              Authorize
+                            </button>
+                          )}
+                          {s.role !== 'ROLE_SUPER_ADMIN' && s.status !== 'PENDING_APPROVAL' && canManage && (
+                            <button
+                              onClick={() => handleToggleStaffStatus(s.id, s.status)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${
+                                s.status === 'ACTIVE'
+                                  ? 'border-rose-500/30 text-rose-400 hover:bg-rose-500/10'
+                                  : 'border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10'
                               }`}
                             >
-                              {inv.status}
+                              {s.status === 'ACTIVE' ? 'Suspend' : 'Activate'}
+                            </button>
+                          )}
+                          {s.role !== 'ROLE_SUPER_ADMIN' && !canManage && (
+                            <span className="text-[11px] text-slate-500">
+                              {s.role === 'ROLE_ADMIN'
+                                ? 'Super Admin only'
+                                : 'Admin / Front Office only'}
                             </span>
-                          </td>
-                          <td className="p-4 text-slate-400">{inv.invitedByName}</td>
-                          <td className="p-4 text-slate-400">{new Date(inv.expiresAt).toLocaleString()}</td>
-                          <td className="p-4 text-right space-x-2">
-                            {inv.status === 'PENDING' && (
-                              <>
-                                <button
-                                  onClick={() => copyInviteLink(inv.token)}
-                                  className="px-2.5 py-1 rounded-lg bg-blue-600/20 border border-blue-500/30 text-blue-400 hover:bg-blue-600/30 text-[11px] font-semibold inline-flex items-center space-x-1"
-                                >
-                                  <Copy className="w-3 h-3" />
-                                  <span>{copiedToken === inv.token ? 'Copied Link!' : 'Copy Link'}</span>
-                                </button>
-                                <button
-                                  onClick={() => handleResendInvitation(inv.id)}
-                                  className="px-2.5 py-1 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-300 text-[11px] font-semibold inline-flex items-center space-x-1"
-                                >
-                                  <RefreshCw className="w-3 h-3" />
-                                  <span>Resend</span>
-                                </button>
-                                <button
-                                  onClick={() => handleRevokeInvitation(inv.id)}
-                                  className="px-2.5 py-1 rounded-lg border border-rose-500/30 hover:bg-rose-500/10 text-rose-400 text-[11px] font-semibold inline-flex items-center space-x-1"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                  <span>Revoke</span>
-                                </button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
       )}
 
-      {/* 3. MEMBERSHIP TIERS */}
+      {/* 3. MEMBERSHIP TIERS (SUPER ADMIN SETS MEMBERSHIP PRICES) */}
       {activeTab === 'plans' && (
         <div className="space-y-4">
-          <div className="flex justify-between items-center">
-            <h3 className="text-base font-bold text-white">Active Subscription Tiers</h3>
-            <button
-              onClick={() => setIsPlanModalOpen(true)}
-              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-lg shadow-blue-600/20"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Create Plan Tier</span>
-            </button>
+          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3">
+            <div>
+              <h3 className="text-base font-bold text-white">Gym Membership Plans & Pricing</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Active membership tiers and pricing available to gym members.
+              </p>
+            </div>
+            {isSuperAdmin && (
+              <button
+                onClick={handleOpenCreatePlan}
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-lg shadow-blue-600/20 self-start sm:self-auto"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Create Plan & Set Price</span>
+              </button>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {plans.map((p) => (
-              <div
-                key={p.id}
-                className={`glass-panel p-6 rounded-3xl border relative transition-all ${
-                  p.isPopular ? 'border-blue-500/60 ring-1 ring-blue-500/30' : 'border-slate-800/80'
-                }`}
-              >
-                {p.isPopular && (
-                  <span className="absolute -top-3 right-6 bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-[10px] font-extrabold uppercase tracking-wider px-3 py-1 rounded-full shadow-lg">
-                    Best Value
-                  </span>
-                )}
-                <h4 className="text-lg font-bold text-white">{p.name}</h4>
-                <p className="text-xs text-slate-400 mt-1 min-h-[32px]">{p.description}</p>
-                <div className="mt-4 pt-4 border-t border-slate-800/80 flex items-baseline space-x-1">
-                  <span className="text-3xl font-extrabold text-white">{formatCurrency(p.price)}</span>
-                  <span className="text-xs text-slate-400">/ {p.durationDays} days</span>
+          {plans.length === 0 ? (
+            <div className="glass-panel p-10 rounded-3xl border border-slate-800/80 text-center space-y-3">
+              <Layers className="w-10 h-10 text-slate-600 mx-auto" />
+              <p className="text-sm font-bold text-white">No membership plans configured yet</p>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                {isSuperAdmin
+                  ? 'Click "Create Plan & Set Price" to publish gym membership tiers and prices so members can choose their favourable plan.'
+                  : 'The Super Admin has not published any gym membership plans yet.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {plans.map((p) => (
+                <div
+                  key={p.id}
+                  className={`glass-panel p-6 rounded-3xl border relative transition-all flex flex-col justify-between ${
+                    p.isPopular ? 'border-blue-500/60 ring-1 ring-blue-500/30' : 'border-slate-800/80'
+                  }`}
+                >
+                  {p.isPopular && (
+                    <span className="absolute -top-3 right-6 bg-gradient-to-r from-blue-600 to-indigo-600 text-white text-[10px] font-extrabold uppercase tracking-wider px-3 py-1 rounded-full shadow-lg">
+                      Best Value
+                    </span>
+                  )}
+                  <div>
+                    <h4 className="text-lg font-bold text-white">{p.name}</h4>
+                    <p className="text-xs text-slate-400 mt-1 min-h-[32px]">{p.description}</p>
+                    <div className="mt-4 pt-4 border-t border-slate-800/80 flex items-baseline space-x-1">
+                      <span className="text-3xl font-extrabold text-white">{formatCurrency(p.price)}</span>
+                      <span className="text-xs text-slate-400">/ {p.durationDays} days</span>
+                    </div>
+                  </div>
+                  {isSuperAdmin && (
+                    <div className="mt-4 pt-3 border-t border-slate-800/60 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditPlan(p)}
+                        className="px-3 py-1.5 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 text-blue-400 border border-blue-500/30 text-xs font-semibold transition-colors"
+                      >
+                        Edit Price / Plan
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeactivatePlan(p)}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 text-xs font-semibold transition-colors"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1716,90 +2014,16 @@ export const AdminDashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* INVITE STAFF MODAL */}
-      {isInviteModalOpen && (
+      {/* CREATE / EDIT PLAN MODAL (SUPER ADMIN ONLY) */}
+      {isPlanModalOpen && isSuperAdmin && (
         <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
-            <h3 className="text-lg font-bold text-white mb-1">Invite New Staff Member</h3>
+            <h3 className="text-lg font-bold text-white mb-1">
+              {editingPlanId ? 'Edit Membership Plan & Price' : 'Create Membership Tier & Price'}
+            </h3>
             <p className="text-xs text-slate-400 mb-4">
-              Send an invitation link with pre-assigned role permissions.
+              Plans and prices set here are immediately displayed on the Member Portal for members to choose.
             </p>
-
-            <form onSubmit={handleInviteStaff} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">First Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={inviteFirstName}
-                    onChange={(e) => setInviteFirstName(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
-                    placeholder="Coach"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Last Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={inviteLastName}
-                    onChange={(e) => setInviteLastName(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
-                    placeholder="Smith"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Email Address</label>
-                <input
-                  type="email"
-                  required
-                  value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
-                  placeholder="coach.smith@apexfitness.com"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Staff Role</label>
-                <select
-                  value={inviteRole}
-                  onChange={(e) => setInviteRole(e.target.value as Role)}
-                  className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
-                >
-                  <option value="ROLE_TRAINER">Trainer (Workout Builder & Member Assignment)</option>
-                  {isSuperAdmin && <option value="ROLE_ADMIN">Administrator (Full Gym Operations)</option>}
-                </select>
-              </div>
-
-              <div className="flex space-x-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsInviteModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-600/20"
-                >
-                  Send Invitation
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* CREATE PLAN MODAL */}
-      {isPlanModalOpen && (
-        <div className="fixed inset-0 !mt-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="glass-panel w-full max-w-md p-6 rounded-3xl border border-slate-800 shadow-2xl">
-            <h3 className="text-lg font-bold text-white mb-4">Create Membership Tier</h3>
             <form onSubmit={handleCreatePlan} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Plan Name</label>
@@ -1809,7 +2033,7 @@ export const AdminDashboardPage: React.FC = () => {
                   value={newPlan.name}
                   onChange={(e) => setNewPlan({ ...newPlan, name: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
-                  placeholder="Annual Elite Pass"
+                  placeholder="e.g. Monthly Standard, Quarterly Pro, Annual Elite"
                 />
               </div>
               <div>
@@ -1819,7 +2043,7 @@ export const AdminDashboardPage: React.FC = () => {
                   onChange={(e) => setNewPlan({ ...newPlan, description: e.target.value })}
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
                   rows={2}
-                  placeholder="Includes towel service, sauna access, and unlimited visits."
+                  placeholder="Describe what is included in this membership tier..."
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -1830,19 +2054,21 @@ export const AdminDashboardPage: React.FC = () => {
                     min="1"
                     required
                     value={newPlan.durationDays}
-                    onChange={(e) => setNewPlan({ ...newPlan, durationDays: parseInt(e.target.value) || 30 })}
+                    onChange={(e) => setNewPlan({ ...newPlan, durationDays: e.target.value })}
+                    placeholder="e.g. 30"
                     className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Price ($)</label>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">Price (KES)</label>
                   <input
                     type="number"
-                    step="0.01"
-                    min="0"
+                    step="1"
+                    min="1"
                     required
                     value={newPlan.price}
-                    onChange={(e) => setNewPlan({ ...newPlan, price: parseFloat(e.target.value) || 0 })}
+                    onChange={(e) => setNewPlan({ ...newPlan, price: e.target.value })}
+                    placeholder="Enter price in KES"
                     className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-xs"
                   />
                 </div>
@@ -1856,13 +2082,16 @@ export const AdminDashboardPage: React.FC = () => {
                   className="rounded border-slate-700 text-blue-600 focus:ring-0"
                 />
                 <label htmlFor="isPopular" className="text-xs text-slate-300">
-                  Highlight as "Best Value"
+                  Highlight as "Best Value" on Member Portal
                 </label>
               </div>
               <div className="flex space-x-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => setIsPlanModalOpen(false)}
+                  onClick={() => {
+                    setIsPlanModalOpen(false);
+                    setEditingPlanId(null);
+                  }}
                   className="flex-1 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-semibold hover:bg-slate-800"
                 >
                   Cancel
@@ -1871,7 +2100,7 @@ export const AdminDashboardPage: React.FC = () => {
                   type="submit"
                   className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-600/20"
                 >
-                  Save Tier
+                  {editingPlanId ? 'Update Price & Plan' : 'Save Tier'}
                 </button>
               </div>
             </form>
@@ -2054,44 +2283,81 @@ export const AdminDashboardPage: React.FC = () => {
               ) : null}
 
               <fieldset>
-                <legend className="block text-xs font-semibold text-slate-300 uppercase mb-1">Payment</legend>
+                <legend className="block text-xs font-semibold text-slate-300 uppercase mb-1">Payment Method</legend>
                 <div className="grid grid-cols-2 gap-2" role="radiogroup">
-                  {(['CASH', 'MPESA'] as const)
-                    .filter((m) => m === 'CASH' || paymentOptions?.mpesa)
-                    .map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        role="radio"
-                        aria-checked={upgradeMethod === m}
-                        onClick={() => setUpgradeMethod(m)}
-                        className={`py-2 rounded-xl text-xs font-semibold border ${
-                          upgradeMethod === m ? 'bg-purple-600 border-purple-500 text-white' : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-white'
-                        }`}
-                      >
-                        {m === 'CASH' ? 'Cash at desk' : 'M-Pesa prompt'}
-                      </button>
-                    ))}
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={upgradeMethod === 'CASH'}
+                    onClick={() => setUpgradeMethod('CASH')}
+                    className={`py-2 rounded-xl text-xs font-semibold border ${
+                      upgradeMethod === 'CASH'
+                        ? 'bg-purple-600 border-purple-500 text-white'
+                        : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Cash Payment
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={upgradeMethod === 'MPESA_CODE' || upgradeMethod === 'MPESA_PROMPT'}
+                    onClick={() => setUpgradeMethod(paymentOptions?.mpesa ? 'MPESA_PROMPT' : 'MPESA_CODE')}
+                    className={`py-2 rounded-xl text-xs font-semibold border ${
+                      upgradeMethod === 'MPESA_CODE' || upgradeMethod === 'MPESA_PROMPT'
+                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                        : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    M-Pesa Payment
+                  </button>
                 </div>
               </fieldset>
 
-              {upgradeMethod === 'MPESA' && prorationPreview ? (
-                <MpesaPayment
-                  key={upgradeTargetPlanId}
-                  purpose="UPGRADE"
-                  planId={upgradeTargetPlanId}
-                  subscriptionId={subToUpgrade.id}
-                  memberProfileId={subToUpgrade.memberProfileId}
-                  amount={prorationPreview.netChargeToday}
-                  payerLabel="the member"
-                  onSuccess={() => {
-                    setActionMessage(`Plan changed for ${subToUpgrade.memberName}. M-Pesa payment received.`);
-                    loadSubscriptions();
-                    loadInvoices();
-                    window.setTimeout(() => setIsUpgradeModalOpen(false), 1500);
-                  }}
-                  onCancel={() => setIsUpgradeModalOpen(false)}
-                />
+              {upgradeMethod === 'MPESA_CODE' && prorationPreview && prorationPreview.netChargeToday > 0 && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 uppercase mb-1">
+                    M-Pesa Confirmation Code (10 chars)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={10}
+                    pattern="[A-Za-z0-9]{10}"
+                    value={upgradeMpesaCode}
+                    onChange={(e) => setUpgradeMpesaCode(e.target.value.toUpperCase())}
+                    placeholder="e.g. QKJ4ABC123"
+                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-white text-sm font-mono tracking-widest"
+                  />
+                </div>
+              )}
+
+              {upgradeMethod === 'MPESA_PROMPT' && prorationPreview ? (
+                <div className="space-y-3">
+                  <MpesaPayment
+                    key={upgradeTargetPlanId}
+                    purpose="UPGRADE"
+                    planId={upgradeTargetPlanId}
+                    subscriptionId={subToUpgrade.id}
+                    memberProfileId={subToUpgrade.memberProfileId}
+                    amount={prorationPreview.netChargeToday}
+                    payerLabel="the member"
+                    onSuccess={() => {
+                      toast.success('Subscription upgraded', `Plan changed for ${subToUpgrade.memberName}. M-Pesa payment received.`);
+                      loadSubscriptions();
+                      loadInvoices();
+                      window.setTimeout(() => setIsUpgradeModalOpen(false), 1500);
+                    }}
+                    onCancel={() => setIsUpgradeModalOpen(false)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setUpgradeMethod('MPESA_CODE')}
+                    className="w-full text-center text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold"
+                  >
+                    Already paid via M-Pesa? Enter confirmation code instead
+                  </button>
+                </div>
               ) : (
                 <div className="flex space-x-3 pt-2">
                   <button
@@ -2105,7 +2371,7 @@ export const AdminDashboardPage: React.FC = () => {
                     type="submit"
                     className="flex-1 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-lg shadow-purple-600/20"
                   >
-                    Record cash & change plan
+                    {upgradeMethod === 'MPESA_CODE' ? 'Record M-Pesa & Change Plan' : 'Record Cash & Change Plan'}
                   </button>
                 </div>
               )}

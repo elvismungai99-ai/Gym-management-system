@@ -52,6 +52,21 @@ public class MpesaProperties {
     /** Test/dev only: point at a mock Daraja server. Refused outside dev by the startup validator. */
     private String baseUrlOverride;
 
+    /** Cooldown window in seconds before sending another STK prompt to the same member. */
+    private int duplicatePromptWindowSeconds = MpesaPaymentService.DUPLICATE_PROMPT_WINDOW_SECONDS;
+
+    /** Minimum age in seconds before querying Daraja for an STK push result. */
+    private int firstQueryAfterSeconds = MpesaPaymentService.FIRST_QUERY_AFTER_SECONDS;
+
+    /** Minimum interval in seconds between consecutive STK Query calls for the same request. */
+    private int minQueryIntervalSeconds = MpesaPaymentService.MIN_QUERY_INTERVAL_SECONDS;
+
+    /** Backoff in seconds when Daraja returns HTTP 429 on STK Query. */
+    private int rateLimitBackoffSeconds = MpesaPaymentService.RATE_LIMIT_BACKOFF_SECONDS;
+
+    /** Minutes after which an unanswered STK prompt is marked EXPIRED. */
+    private int expireAfterMinutes = MpesaPaymentService.EXPIRE_AFTER_MINUTES;
+
     public boolean isConfigured() {
         return StringUtils.hasText(consumerKey) && StringUtils.hasText(consumerSecret)
                 && StringUtils.hasText(shortCode) && StringUtils.hasText(passkey);

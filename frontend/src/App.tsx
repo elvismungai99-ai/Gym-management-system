@@ -11,7 +11,6 @@ import { NotFoundPage } from './pages/NotFoundPage';
 import { Role } from './types';
 
 // Route-level code splitting: each role downloads only the screens it can open
-const AcceptInvitePage = lazy(() => import('./pages/AcceptInvitePage').then((m) => ({ default: m.AcceptInvitePage })));
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })));
 const FrontDeskCheckInPage = lazy(() =>
@@ -75,7 +74,7 @@ export const App: React.FC = () => {
                 <Routes>
                   <Route path="/" element={<HomeRedirect />} />
                   <Route path="/login" element={<LoginPage />} />
-                  <Route path="/accept-invite" element={<AcceptInvitePage />} />
+                  <Route path="/accept-invite" element={<Navigate to="/login" replace />} />
                   <Route path="/reset-password" element={<ResetPasswordPage />} />
                   <Route path="/verify-email" element={<VerifyEmailPage />} />
 
@@ -105,7 +104,7 @@ export const App: React.FC = () => {
                     <Route
                       path="/trainer"
                       element={
-                        <ProtectedRoute allowedRoles={STAFF}>
+                        <ProtectedRoute allowedRoles={['ROLE_TRAINER']}>
                           <TrainerWorkoutsPage />
                         </ProtectedRoute>
                       }

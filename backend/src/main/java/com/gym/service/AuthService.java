@@ -56,10 +56,19 @@ public class AuthService {
     private volatile String timingEqualizerHash;
 
     @Value("${app.security.max-failed-attempts:5}")
-    private int maxFailedAttempts;
+    private int maxFailedAttempts = 5;
 
     @Value("${app.security.lockout-duration-minutes:15}")
-    private int lockoutDurationMinutes;
+    private int lockoutDurationMinutes = 15;
+
+    @Value("${gym.member-code-prefix:GYM}")
+    private String memberCodePrefix = "GYM";
+
+    @Value("${app.auth.email-verification-expiry-hours:24}")
+    private int emailVerificationExpiryHours = 24;
+
+    @Value("${app.auth.password-reset-expiry-hours:1}")
+    private int passwordResetExpiryHours = 1;
 
     @Transactional(readOnly = true)
     public BootstrapStatusResponse getBootstrapStatus() {
@@ -134,6 +143,16 @@ public class AuthService {
         }
 
         // 2. Verify account status
+        if (user.getStatus() == UserStatus.PENDING_APPROVAL) {
+            log.warn("[AUDIT] LOGIN_REJECTED user={} account is PENDING_APPROVAL role={}", email, user.getRole());
+            if (user.getRole() == Role.ROLE_ADMIN) {
+                throw new DisabledException("Your Admin / Front Office account is pending authorization by the Super Administrator.");
+            }
+            if (user.getRole() == Role.ROLE_TRAINER) {
+                throw new DisabledException("Your Trainer account is pending authorization by the Front Office Administrator.");
+            }
+            throw new DisabledException("Your account is pending administrator authorization.");
+        }
         if (user.getStatus() == UserStatus.SUSPENDED) {
             log.warn("[AUDIT] LOGIN_REJECTED user={} account is SUSPENDED", email);
             throw new DisabledException("Account has been suspended by an administrator");
@@ -205,9 +224,17 @@ public class AuthService {
             throw new IllegalArgumentException("Email is already registered: " + email);
         }
 
-        // HARDENED SECURITY: Public self-registration ALWAYS creates ROLE_MEMBER.
-        // Role escalations through registration parameters are completely eliminated.
-        Role assignedRole = Role.ROLE_MEMBER;
+        Role requestedRole = request.getRole() != null ? request.getRole() : Role.ROLE_MEMBER;
+        if (requestedRole == Role.ROLE_SUPER_ADMIN) {
+            throw new IllegalArgumentException("Super Administrator accounts cannot be created via public registration.");
+        }
+
+        // Role-based onboarding hierarchy:
+        // - ROLE_MEMBER is active immediately.
+        // - ROLE_TRAINER is created in PENDING_APPROVAL until authorized by Admin / Front Office ONLY.
+        // - ROLE_ADMIN (Front Office) is created in PENDING_APPROVAL until authorized by Super Admin ONLY.
+        boolean requiresAuthorization = (requestedRole == Role.ROLE_ADMIN || requestedRole == Role.ROLE_TRAINER);
+        UserStatus initialStatus = requiresAuthorization ? UserStatus.PENDING_APPROVAL : UserStatus.ACTIVE;
 
         User user = User.builder()
                 .email(email)
@@ -215,8 +242,8 @@ public class AuthService {
                 .firstName(request.getFirstName().trim())
                 .lastName(request.getLastName().trim())
                 .phone(request.getPhone())
-                .role(assignedRole)
-                .status(UserStatus.ACTIVE)
+                .role(requestedRole)
+                .status(initialStatus)
                 .emailVerified(false)
                 .tokenVersion(1L)
                 .failedLoginAttempts(0)
@@ -224,13 +251,17 @@ public class AuthService {
 
         User saved = userRepository.save(user);
 
-        // Provision member profile
-        String memberCode = String.format("GYM-%s", UUID.randomUUID().toString().substring(0, 8).toUpperCase());
-        MemberProfile profile = MemberProfile.builder()
-                .user(saved)
-                .memberCode(memberCode)
-                .build();
-        MemberProfile savedProfile = memberProfileRepository.save(profile);
+        UUID memberProfileId = null;
+        if (requestedRole == Role.ROLE_MEMBER) {
+            // Provision member profile
+            String memberCode = String.format("%s-%s", memberCodePrefix, UUID.randomUUID().toString().substring(0, 8).toUpperCase());
+            MemberProfile profile = MemberProfile.builder()
+                    .user(saved)
+                    .memberCode(memberCode)
+                    .build();
+            MemberProfile savedProfile = memberProfileRepository.save(profile);
+            memberProfileId = savedProfile.getId();
+        }
 
         // Generate email verification token
         String verifyToken = UUID.randomUUID().toString();
@@ -238,123 +269,39 @@ public class AuthService {
                 .token(verifyToken)
                 .tokenType(TokenType.EMAIL_VERIFICATION)
                 .user(saved)
-                .expiresAt(LocalDateTime.now().plusHours(24))
+                .expiresAt(LocalDateTime.now().plusHours(emailVerificationExpiryHours))
                 .build();
         verificationTokenRepository.save(token);
 
         emailService.sendEmailVerification(email, verifyToken);
 
-        auditService.log("MEMBER_REGISTERED", "USER", saved.getId().toString(),
-                "New member self-registered: " + email, email, assignedRole.name());
+        if (requestedRole == Role.ROLE_ADMIN) {
+            auditService.log("ADMIN_REGISTRATION_PENDING", "USER", saved.getId().toString(),
+                    "New Admin / Front Office account registered and awaiting Super Admin authorization: " + email,
+                    email, requestedRole.name());
+        } else if (requestedRole == Role.ROLE_TRAINER) {
+            auditService.log("TRAINER_REGISTRATION_PENDING", "USER", saved.getId().toString(),
+                    "New Trainer account registered and awaiting Admin / Front Office authorization: " + email,
+                    email, requestedRole.name());
+        } else {
+            auditService.log("MEMBER_REGISTERED", "USER", saved.getId().toString(),
+                    "New member self-registered: " + email, email, requestedRole.name());
+        }
 
-        return mapToUserDto(saved, savedProfile.getId());
+        return mapToUserDto(saved, memberProfileId);
     }
 
     @Transactional(readOnly = true)
     public InvitationDetailsResponse getInvitationDetails(String token) {
-        if (token == null || token.isBlank()) {
-            return InvitationDetailsResponse.builder()
-                    .valid(false)
-                    .message("Invitation token is required.")
-                    .build();
-        }
-
-        Optional<StaffInvitation> opt = staffInvitationRepository.findByToken(token.trim());
-        if (opt.isEmpty()) {
-            return InvitationDetailsResponse.builder()
-                    .valid(false)
-                    .message("Invitation token not found.")
-                    .build();
-        }
-
-        StaffInvitation invitation = opt.get();
-        if (invitation.getStatus() != InvitationStatus.PENDING) {
-            return InvitationDetailsResponse.builder()
-                    .valid(false)
-                    .message("This invitation is no longer valid (Status: " + invitation.getStatus() + ").")
-                    .build();
-        }
-
-        if (invitation.isExpired()) {
-            return InvitationDetailsResponse.builder()
-                    .valid(false)
-                    .message("This invitation has expired. Please contact an administrator to resend.")
-                    .build();
-        }
-
         return InvitationDetailsResponse.builder()
-                .email(invitation.getEmail())
-                .firstName(invitation.getFirstName())
-                .lastName(invitation.getLastName())
-                .role(invitation.getRole())
-                .expiresAt(invitation.getExpiresAt())
-                .valid(true)
-                .message("Valid invitation")
+                .valid(false)
+                .message("Staff invitations are disabled. Please create your account and sign in through the normal login page.")
                 .build();
     }
 
     @Transactional
     public AuthResponse acceptInvitation(AcceptInvitationRequest request) {
-        StaffInvitation invitation = staffInvitationRepository.findByToken(request.getToken().trim())
-                .orElseThrow(() -> new IllegalArgumentException("Invalid invitation token."));
-
-        if (invitation.getStatus() != InvitationStatus.PENDING) {
-            throw new IllegalStateException("Invitation is no longer active (Status: " + invitation.getStatus() + ").");
-        }
-
-        if (invitation.isExpired()) {
-            invitation.setStatus(InvitationStatus.EXPIRED);
-            staffInvitationRepository.save(invitation);
-            throw new IllegalStateException("Invitation has expired. Please request a new invitation.");
-        }
-
-        String email = invitation.getEmail();
-        if (userRepository.existsByEmail(email)) {
-            throw new IllegalArgumentException("A user account with this email is already registered.");
-        }
-
-        String firstName = request.getFirstName() != null && !request.getFirstName().isBlank()
-                ? request.getFirstName().trim()
-                : invitation.getFirstName();
-        String lastName = request.getLastName() != null && !request.getLastName().isBlank()
-                ? request.getLastName().trim()
-                : invitation.getLastName();
-
-        User staffUser = User.builder()
-                .email(email)
-                .password(passwordEncoder.encode(request.getPassword()))
-                .firstName(firstName)
-                .lastName(lastName)
-                .phone(request.getPhone())
-                .role(invitation.getRole())
-                .status(UserStatus.ACTIVE)
-                .emailVerified(true) // Staff invited by administrator are pre-verified
-                .tokenVersion(1L)
-                .failedLoginAttempts(0)
-                .build();
-
-        User saved = userRepository.save(staffUser);
-
-        invitation.setStatus(InvitationStatus.ACCEPTED);
-        invitation.setAcceptedAt(LocalDateTime.now());
-        staffInvitationRepository.save(invitation);
-
-        auditService.log("STAFF_INVITATION_ACCEPTED", "USER", saved.getId().toString(),
-                String.format("Staff account activated for %s with role %s", email, saved.getRole()),
-                email, saved.getRole().name());
-
-        UserDetails userDetails = userDetailsService.loadUserByUsername(email);
-        String accessToken = jwtUtils.generateAccessToken(userDetails, saved.getTokenVersion());
-        String refreshToken = issueRefreshToken(saved, userDetails, null);
-
-        UserDto userDto = mapToUserDto(saved, null);
-
-        return AuthResponse.builder()
-                .token(accessToken)
-                .refreshToken(refreshToken)
-                .expiresIn(jwtUtils.getAccessExpirationMs())
-                .user(userDto)
-                .build();
+        throw new IllegalStateException("Staff invitations are disabled. All users must create an account and sign in through the normal login page.");
     }
 
     @Transactional
@@ -379,7 +326,7 @@ public class AuthService {
                         .token(resetToken)
                         .tokenType(TokenType.PASSWORD_RESET)
                         .user(user)
-                        .expiresAt(LocalDateTime.now().plusHours(1)) // 1 hour expiration
+                        .expiresAt(LocalDateTime.now().plusHours(passwordResetExpiryHours))
                         .build();
                 verificationTokenRepository.save(token);
 
@@ -462,7 +409,7 @@ public class AuthService {
                 .token(verifyToken)
                 .tokenType(TokenType.EMAIL_VERIFICATION)
                 .user(user)
-                .expiresAt(LocalDateTime.now().plusHours(24))
+                .expiresAt(LocalDateTime.now().plusHours(emailVerificationExpiryHours))
                 .build();
         verificationTokenRepository.save(token);
 
@@ -600,8 +547,11 @@ public class AuthService {
     }
 
     /**
-     * Role-grant policy shared with staff invitations: nobody can mint a SUPER_ADMIN,
-     * only a SUPER_ADMIN can create ADMINs, and members are never created here.
+     * Strict role-grant policy:
+     * - Nobody can mint a SUPER_ADMIN
+     * - SUPER_ADMIN can ONLY create/authorize ADMIN (Front Office) accounts
+     * - ADMIN (Front Office) can ONLY create/authorize TRAINER accounts
+     * - Members register via public registration
      */
     private void assertCanGrantStaffRole(User caller, Role requestedRole) {
         if (requestedRole == null) {
@@ -613,7 +563,11 @@ public class AuthService {
         }
         if (requestedRole == Role.ROLE_ADMIN && caller.getRole() != Role.ROLE_SUPER_ADMIN) {
             log.warn("[SECURITY] PRIVILEGE_ESCALATION_BLOCKED caller={} role={} attempted to create ADMIN", caller.getEmail(), caller.getRole());
-            throw new AccessDeniedException("Only Super Administrators can create Administrator accounts.");
+            throw new AccessDeniedException("Only Super Administrators can create or authorize Admin / Front Office accounts.");
+        }
+        if (requestedRole == Role.ROLE_TRAINER && caller.getRole() != Role.ROLE_ADMIN) {
+            log.warn("[SECURITY] PRIVILEGE_ESCALATION_BLOCKED caller={} role={} attempted to create TRAINER", caller.getEmail(), caller.getRole());
+            throw new AccessDeniedException("Super Administrators can only authorize Admin / Front Office accounts. Only Admin / Front Office staff can authorize Trainer accounts.");
         }
         if (requestedRole == Role.ROLE_MEMBER) {
             throw new IllegalArgumentException("Use member registration to create member accounts.");

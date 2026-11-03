@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { checkInApi, billingApi, parseApiError, getErrorMessage } from '../../api/client';
-import { MemberSearchResponse, CheckInResponse, MembershipPlan, CheckInDeniedDetails } from '../../types';
+import {
+  MemberSearchResponse,
+  CheckInResponse,
+  MembershipPlan,
+  CheckInDeniedDetails,
+  AttendanceRegisterResponse,
+} from '../../types';
 import { StatusBadge } from '../../components/Badge';
 import { Avatar } from '../../components/ui/Avatar';
 import { Modal } from '../../components/ui/Modal';
@@ -11,7 +17,21 @@ import { useDebouncedValue } from '../../hooks/useDebouncedValue';
 import { formatCurrency, formatTime } from '../../utils/format';
 import { MpesaPayment } from '../../components/payments/MpesaPayment';
 import { usePaymentOptions } from '../../hooks/usePaymentOptions';
-import { Search, UserCheck, CreditCard, Clock, ShieldAlert, ShieldCheck, User as UserIcon, X } from 'lucide-react';
+import {
+  Search,
+  UserCheck,
+  CreditCard,
+  Clock,
+  ShieldAlert,
+  ShieldCheck,
+  User as UserIcon,
+  X,
+  ClipboardCheck,
+  CheckSquare,
+  Square,
+  LogOut,
+  TrendingUp,
+} from 'lucide-react';
 
 /** Cash at the desk; M-Pesa PIN prompt to the member's phone; or an M-Pesa code they already paid. */
 type PaymentChoice = 'CASH' | 'MPESA_PROMPT' | 'MPESA_CODE';
@@ -33,7 +53,10 @@ interface DeniedState {
 export const FrontDeskCheckInPage: React.FC = () => {
   const toast = useToast();
   const { hasRole } = useAuth();
-  const isAdmin = hasRole(['ROLE_SUPER_ADMIN', 'ROLE_ADMIN']);
+  const isSuperAdmin = hasRole(['ROLE_SUPER_ADMIN']);
+  const isFrontOfficeAdmin = hasRole(['ROLE_ADMIN']);
+  const canTickMembers = hasRole(['ROLE_ADMIN', 'ROLE_TRAINER']);
+  const isAdmin = isFrontOfficeAdmin;
 
   const searchRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -47,6 +70,12 @@ export const FrontDeskCheckInPage: React.FC = () => {
   const [todayCheckIns, setTodayCheckIns] = useState<CheckInResponse[]>([]);
   const [checkingInId, setCheckingInId] = useState<string | null>(null);
   const [recentlyAdmittedId, setRecentlyAdmittedId] = useState<string | null>(null);
+
+  // View mode: Quick Search vs Daily Attendance Register (Trainers & Members)
+  const [activeTab, setActiveTab] = useState<'search' | 'register'>('search');
+  const [registerData, setRegisterData] = useState<AttendanceRegisterResponse | null>(null);
+  const [isLoadingRegister, setIsLoadingRegister] = useState(false);
+  const [tickingTrainerId, setTickingTrainerId] = useState<string | null>(null);
 
   // Denial / override flow
   const [denied, setDenied] = useState<DeniedState | null>(null);
@@ -72,6 +101,18 @@ export const FrontDeskCheckInPage: React.FC = () => {
     }
   }, [toast]);
 
+  const loadAttendanceRegister = useCallback(async () => {
+    setIsLoadingRegister(true);
+    try {
+      const reg = await checkInApi.getRegister();
+      setRegisterData(reg);
+    } catch (err) {
+      toast.error("Couldn't load attendance register", getErrorMessage(err));
+    } finally {
+      setIsLoadingRegister(false);
+    }
+  }, [toast]);
+
   const runSearch = useCallback(
     async (query: string) => {
       const seq = ++searchSeq.current;
@@ -94,6 +135,7 @@ export const FrontDeskCheckInPage: React.FC = () => {
 
   useEffect(() => {
     loadTodayCheckIns();
+    loadAttendanceRegister();
     if (isAdmin) {
       billingApi
         .getPlans()
@@ -103,7 +145,7 @@ export const FrontDeskCheckInPage: React.FC = () => {
         })
         .catch((err) => toast.error("Couldn't load membership plans", getErrorMessage(err)));
     }
-  }, [isAdmin, loadTodayCheckIns, toast]);
+  }, [isAdmin, loadTodayCheckIns, loadAttendanceRegister, toast]);
 
   useEffect(() => {
     runSearch(debouncedQuery.trim());
@@ -125,7 +167,36 @@ export const FrontDeskCheckInPage: React.FC = () => {
 
   const refreshAfterChange = () => {
     loadTodayCheckIns();
+    loadAttendanceRegister();
     runSearch(searchQuery.trim());
+  };
+
+  const handleClockInTrainer = async (trainerId: string, fullName: string) => {
+    if (tickingTrainerId) return;
+    setTickingTrainerId(trainerId);
+    try {
+      await checkInApi.clockInTrainer(trainerId, 'Front desk attendance register');
+      toast.success('Trainer clocked in', `${fullName} ticked in on today's register.`);
+      loadAttendanceRegister();
+    } catch (err) {
+      toast.error('Could not clock in trainer', getErrorMessage(err));
+    } finally {
+      setTickingTrainerId(null);
+    }
+  };
+
+  const handleClockOutTrainer = async (trainerId: string, fullName: string) => {
+    if (tickingTrainerId) return;
+    setTickingTrainerId(trainerId);
+    try {
+      await checkInApi.clockOutTrainer(trainerId);
+      toast.success('Trainer clocked out', `${fullName} clocked out for today.`);
+      loadAttendanceRegister();
+    } catch (err) {
+      toast.error('Could not clock out trainer', getErrorMessage(err));
+    } finally {
+      setTickingTrainerId(null);
+    }
   };
 
   const admitted = (res: CheckInResponse) => {
@@ -179,7 +250,7 @@ export const FrontDeskCheckInPage: React.FC = () => {
   const openRenewal = (member: MemberSearchResponse, admitAfter: boolean) => {
     setDenied(null);
     setAdmitAfterRenewal(admitAfter);
-    setPaymentMethod(paymentOptions?.mpesa ? 'MPESA_PROMPT' : 'CASH');
+    setPaymentMethod('CASH');
     setMpesaCode('');
     setRenewMember(member);
   };
@@ -225,6 +296,7 @@ export const FrontDeskCheckInPage: React.FC = () => {
     if (e.key === 'Escape') {
       setSearchQuery('');
     } else if (
+      canTickMembers &&
       e.key === 'Enter' &&
       !isSearching &&
       resultsFor === searchQuery.trim() &&
@@ -242,10 +314,41 @@ export const FrontDeskCheckInPage: React.FC = () => {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">Front-Desk Check-in</h1>
-          <p className="text-slate-400 text-sm mt-1">Find a member, confirm their membership, and log the visit.</p>
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">Front-Desk & Attendance Register</h1>
+          <p className="text-slate-400 text-sm mt-1">
+            Daily trainer shift log, member attendance register, and live check-in activity.
+          </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center space-x-1 bg-slate-900 p-1.5 rounded-2xl border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab('search')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                activeTab === 'search'
+                  ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/25'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Search className="w-4 h-4" />
+              <span>Quick Check-in</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('register');
+                loadAttendanceRegister();
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                activeTab === 'register'
+                  ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/25'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              <span>Attendance Register</span>
+            </button>
+          </div>
           <div className="flex items-center space-x-3 bg-slate-900/80 border border-slate-800 px-4 py-2.5 rounded-2xl">
             <Clock className="w-5 h-5 text-blue-400" aria-hidden />
             <div>
@@ -265,7 +368,271 @@ export const FrontDeskCheckInPage: React.FC = () => {
         </div>
       </div>
 
+      {activeTab === 'register' && (
+        <div className="space-y-6">
+          {/* Register Summary Banner */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Register Date</p>
+              <p className="text-xl font-extrabold text-white mt-1">{registerData?.date ?? 'Today'}</p>
+            </div>
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Trainers Clocked In</p>
+              <p className="text-xl font-extrabold text-emerald-400 mt-1">
+                {registerData ? `${registerData.presentTrainers} / ${registerData.totalTrainers}` : '--'}
+              </p>
+            </div>
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Members Clocked In</p>
+              <p className="text-xl font-extrabold text-blue-400 mt-1">
+                {registerData ? `${registerData.presentMembers} / ${registerData.totalMembers}` : '--'}
+              </p>
+            </div>
+            <div className="glass-panel p-4 rounded-2xl border border-slate-800">
+              <p className="text-xs text-slate-400 font-semibold uppercase">Value-for-Money Monitor</p>
+              <p className="text-xs text-slate-300 mt-1.5">
+                Tracks visits per subscription, attendance %, and effective cost per visit (KES).
+              </p>
+            </div>
+          </div>
+
+          {/* 1. Trainers Clock-In Register */}
+          <div className="glass-panel p-6 rounded-3xl border border-slate-800 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  <ClipboardCheck className="w-5 h-5 text-emerald-400" />
+                  <span>Trainer Daily Attendance Register</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Front Office Admin ticks when trainers report on duty and when they clock out.
+                </p>
+              </div>
+              {isLoadingRegister && <Spinner className="w-4 h-4 text-slate-400" />}
+            </div>
+
+            {!registerData || registerData.trainers.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">No trainers registered yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-300">
+                  <thead className="bg-slate-900/80 uppercase text-[11px] font-semibold text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="p-3">Tick</th>
+                      <th className="p-3">Trainer</th>
+                      <th className="p-3">Account Status</th>
+                      <th className="p-3">Clock-In</th>
+                      <th className="p-3">Clock-Out</th>
+                      <th className="p-3">Monthly Days</th>
+                      <th className="p-3">Assigned Members</th>
+                      <th className="p-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {registerData.trainers.map((tr) => {
+                      const busy = tickingTrainerId === tr.trainerId;
+                      return (
+                        <tr key={tr.trainerId} className="hover:bg-slate-900/40">
+                          <td className="p-3">
+                            {tr.checkedInToday ? (
+                              <CheckSquare className="w-5 h-5 text-emerald-400" />
+                            ) : (
+                              <Square className="w-5 h-5 text-slate-600" />
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <p className="font-bold text-white">{tr.fullName}</p>
+                            <p className="text-[11px] text-slate-400">{tr.phone || tr.email}</p>
+                          </td>
+                          <td className="p-3">
+                            <StatusBadge status={tr.status} />
+                          </td>
+                          <td className="p-3 font-mono text-emerald-400">
+                            {tr.checkInTime ? formatTime(tr.checkInTime) : '--'}
+                          </td>
+                          <td className="p-3 font-mono text-slate-300">
+                            {tr.checkOutTime ? formatTime(tr.checkOutTime) : '--'}
+                          </td>
+                          <td className="p-3 font-bold text-white">{tr.monthlyClockIns} days</td>
+                          <td className="p-3 text-slate-300">{tr.assignedMembersCount} clients</td>
+                          <td className="p-3 text-right">
+                            {isFrontOfficeAdmin ? (
+                              !tr.checkedInToday ? (
+                                <button
+                                  type="button"
+                                  disabled={busy || tr.status !== 'ACTIVE'}
+                                  onClick={() => handleClockInTrainer(tr.trainerId, tr.fullName)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-40 inline-flex items-center gap-1.5"
+                                >
+                                  <CheckSquare className="w-3.5 h-3.5" />
+                                  <span>Tick Clock-In</span>
+                                </button>
+                              ) : !tr.checkOutTime ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleClockOutTrainer(tr.trainerId, tr.fullName)}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 font-semibold disabled:opacity-40 inline-flex items-center gap-1.5"
+                                >
+                                  <LogOut className="w-3.5 h-3.5" />
+                                  <span>Clock Out</span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-emerald-400 font-semibold">Completed shift</span>
+                              )
+                            ) : (
+                              !tr.checkedInToday ? (
+                                <span className="text-[11px] text-slate-500">Not clocked in yet</span>
+                              ) : !tr.checkOutTime ? (
+                                <span className="text-[11px] text-emerald-400 font-semibold">On shift (Clocked in)</span>
+                              ) : (
+                                <span className="text-[11px] text-emerald-400 font-semibold">Completed shift</span>
+                              )
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* 2. Gym Members Attendance Register & Value-for-Money Monitor */}
+          <div className="glass-panel p-6 rounded-3xl border border-slate-800 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                  <TrendingUp className="w-5 h-5 text-blue-400" />
+                  <span>Gym Members Attendance Register & Value-for-Money</span>
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Tick members in as they arrive and monitor their subscription utilization and effective cost per visit.
+                </p>
+              </div>
+            </div>
+
+            {!registerData || registerData.members.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">No members registered yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs text-slate-300">
+                  <thead className="bg-slate-900/80 uppercase text-[11px] font-semibold text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="p-3">Tick</th>
+                      <th className="p-3">Member</th>
+                      <th className="p-3">Plan & Status</th>
+                      <th className="p-3">Clock-In Today</th>
+                      <th className="p-3">Plan Visits</th>
+                      <th className="p-3">Attendance Rate</th>
+                      <th className="p-3">Value (Cost / Visit)</th>
+                      <th className="p-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {registerData.members.map((m) => {
+                      const busy = checkingInId === m.memberProfileId;
+                      const memberAsSearch: MemberSearchResponse = {
+                        memberProfileId: m.memberProfileId,
+                        userId: m.userId,
+                        memberCode: m.memberCode,
+                        fullName: m.fullName,
+                        phone: m.phone,
+                        email: m.email,
+                        subscriptionStatus: m.subscriptionStatus,
+                        planName: m.planName,
+                        planEndDate: m.planEndDate,
+                        daysRemaining: m.daysRemaining,
+                        assignedTrainerName: m.assignedTrainerName,
+                        accessGranted: m.accessGranted,
+                      };
+                      return (
+                        <tr key={m.memberProfileId} className="hover:bg-slate-900/40">
+                          <td className="p-3">
+                            {m.checkedInToday ? (
+                              <CheckSquare className="w-5 h-5 text-emerald-400" />
+                            ) : (
+                              <Square className="w-5 h-5 text-slate-600" />
+                            )}
+                          </td>
+                          <td className="p-3">
+                            <p className="font-bold text-white">{m.fullName}</p>
+                            <p className="text-[11px] text-slate-400 font-mono">{m.memberCode}</p>
+                          </td>
+                          <td className="p-3">
+                            <div className="flex items-center gap-2">
+                              <StatusBadge status={m.subscriptionStatus} />
+                              <span className="text-slate-300 font-medium">{m.planName}</span>
+                            </div>
+                          </td>
+                          <td className="p-3 font-mono text-emerald-400">
+                            {m.todayCheckInTime ? formatTime(m.todayCheckInTime) : '--'}
+                          </td>
+                          <td className="p-3 font-bold text-white">
+                            {m.subscriptionCheckIns} visits{' '}
+                            <span className="text-slate-500 font-normal">({m.totalCheckIns} total)</span>
+                          </td>
+                          <td className="p-3">
+                            <div className="flex items-center gap-2">
+                              <div className="w-16 h-2 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full bg-blue-500 rounded-full"
+                                  style={{ width: `${Math.min(100, m.attendanceRatePercent)}%` }}
+                                />
+                              </div>
+                              <span className="font-semibold text-blue-400">{m.attendanceRatePercent}%</span>
+                            </div>
+                          </td>
+                          <td className="p-3 font-semibold text-emerald-300">
+                            {m.planPrice > 0 ? `${formatCurrency(m.costPerVisit)} / visit` : '--'}
+                          </td>
+                          <td className="p-3 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              {isSuperAdmin ? (
+                                m.checkedInToday ? (
+                                  <span className="text-[11px] text-emerald-400 font-semibold">Present today</span>
+                                ) : (
+                                  <span className="text-[11px] text-slate-500">Not checked in today</span>
+                                )
+                              ) : !m.checkedInToday ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleCheckIn(memberAsSearch)}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-40 inline-flex items-center gap-1.5"
+                                >
+                                  <CheckSquare className="w-3.5 h-3.5" />
+                                  <span>Tick In</span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-emerald-400 font-semibold">Present today</span>
+                              )}
+                              {isFrontOfficeAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => openRenewal(memberAsSearch, false)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-medium"
+                                >
+                                  Pay / Renew
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Search */}
+      {activeTab === 'search' && (
+      <>
       <div className="glass-panel p-3 sm:p-4 rounded-2xl border border-slate-800/80 shadow-xl">
         <label htmlFor="member-search" className="sr-only">
           Search members
@@ -364,30 +731,36 @@ export const FrontDeskCheckInPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center gap-2.5 sm:self-center">
-                      <button
-                        type="button"
-                        onClick={() => handleCheckIn(member)}
-                        disabled={busy || !!checkingInId}
-                        aria-label={`Check in ${member.fullName}`}
-                        className={`flex-1 sm:flex-none min-w-[120px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white shadow-lg transition-all duration-200 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed focus-ring ${
-                          justIn
-                            ? 'bg-emerald-700 shadow-emerald-700/20'
-                            : member.accessGranted
-                              ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
-                              : 'bg-slate-700 hover:bg-slate-600 shadow-black/20'
-                        }`}
-                      >
-                        {busy ? (
-                          <Spinner className="w-4 h-4" />
-                        ) : justIn ? (
-                          <ShieldCheck className="w-4 h-4" aria-hidden />
-                        ) : (
-                          <UserCheck className="w-4 h-4" aria-hidden />
-                        )}
-                        <span>{justIn ? 'Checked in' : member.accessGranted ? 'Check in' : 'Verify entry'}</span>
-                      </button>
+                      {canTickMembers ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCheckIn(member)}
+                          disabled={busy || !!checkingInId}
+                          aria-label={`Check in ${member.fullName}`}
+                          className={`flex-1 sm:flex-none min-w-[120px] flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm text-white shadow-lg transition-all duration-200 active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed focus-ring ${
+                            justIn
+                              ? 'bg-emerald-700 shadow-emerald-700/20'
+                              : member.accessGranted
+                                ? 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
+                                : 'bg-slate-700 hover:bg-slate-600 shadow-black/20'
+                          }`}
+                        >
+                          {busy ? (
+                            <Spinner className="w-4 h-4" />
+                          ) : justIn ? (
+                            <ShieldCheck className="w-4 h-4" aria-hidden />
+                          ) : (
+                            <UserCheck className="w-4 h-4" aria-hidden />
+                          )}
+                          <span>{justIn ? 'Checked in' : member.accessGranted ? 'Check in' : 'Verify entry'}</span>
+                        </button>
+                      ) : (
+                        <span className="px-3 py-1.5 rounded-xl bg-slate-800/80 border border-slate-700 text-xs font-semibold text-slate-300">
+                          {member.accessGranted ? 'Active Access' : 'Inactive Plan'}
+                        </span>
+                      )}
 
-                      {isAdmin && (
+                      {isFrontOfficeAdmin && (
                         <button
                           type="button"
                           onClick={() => openRenewal(member, false)}
@@ -440,6 +813,8 @@ export const FrontDeskCheckInPage: React.FC = () => {
           </div>
         </section>
       </div>
+      </>
+      )}
 
       {/* Denied entry */}
       <Modal

@@ -10,6 +10,7 @@ import com.gym.repository.StaffInvitationRepository;
 import com.gym.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +30,9 @@ public class StaffService {
     private final EmailService emailService;
     private final AuditService auditService;
 
+    @Value("${app.auth.staff-invitation-expiry-hours:48}")
+    private int staffInvitationExpiryHours = 48;
+
     @Transactional(readOnly = true)
     public List<StaffResponse> getAllStaff() {
         return userRepository.findByRoleIn(List.of(Role.ROLE_SUPER_ADMIN, Role.ROLE_ADMIN, Role.ROLE_TRAINER)).stream()
@@ -38,98 +42,22 @@ public class StaffService {
 
     @Transactional
     public StaffInvitationResponse inviteStaff(InviteStaffRequest request, String callerEmail) {
-        User caller = userRepository.findByEmail(callerEmail)
-                .orElseThrow(() -> new AccessDeniedException("Caller not found"));
-
-        // Access control: Only SUPER_ADMIN can invite ADMINs. ADMIN can only invite TRAINERs.
-        if (request.getRole() == Role.ROLE_SUPER_ADMIN) {
-            throw new IllegalArgumentException("Cannot invite ROLE_SUPER_ADMIN directly.");
-        }
-        if (request.getRole() == Role.ROLE_ADMIN && caller.getRole() != Role.ROLE_SUPER_ADMIN) {
-            throw new AccessDeniedException("Only Super Admins can invite new Administrators.");
-        }
-        if (request.getRole() == Role.ROLE_MEMBER) {
-            throw new IllegalArgumentException("Staff invitations are only for staff roles (ADMIN or TRAINER).");
-        }
-
-        String email = request.getEmail().trim().toLowerCase();
-        if (userRepository.existsByEmail(email)) {
-            throw new IllegalArgumentException("A user with email " + email + " is already registered.");
-        }
-
-        // Revoke any previous pending invitation for this email
-        invitationRepository.findByEmailAndStatus(email, InvitationStatus.PENDING)
-                .ifPresent(inv -> {
-                    inv.setStatus(InvitationStatus.REVOKED);
-                    invitationRepository.save(inv);
-                });
-
-        String token = UUID.randomUUID().toString();
-        LocalDateTime expiresAt = LocalDateTime.now().plusHours(48);
-
-        StaffInvitation invitation = StaffInvitation.builder()
-                .email(email)
-                .firstName(request.getFirstName().trim())
-                .lastName(request.getLastName().trim())
-                .role(request.getRole())
-                .token(token)
-                .status(InvitationStatus.PENDING)
-                .invitedBy(caller)
-                .expiresAt(expiresAt)
-                .build();
-
-        StaffInvitation saved = invitationRepository.save(invitation);
-
-        emailService.sendStaffInvitation(email, request.getRole().name(), token);
-
-        auditService.log("STAFF_INVITED", "STAFF_INVITATION", saved.getId().toString(),
-                String.format("Invited %s %s (%s) as %s", saved.getFirstName(), saved.getLastName(), email, saved.getRole()),
-                caller.getEmail(), caller.getRole().name());
-
-        return mapToInvitationResponse(saved);
+        throw new IllegalStateException("Staff invitations are disabled. All users must create an account and sign in through the normal login page.");
     }
 
     @Transactional(readOnly = true)
     public List<StaffInvitationResponse> getAllInvitations() {
-        return invitationRepository.findAllByOrderByCreatedAtDesc().stream()
-                .map(this::mapToInvitationResponse)
-                .collect(Collectors.toList());
+        return List.of();
     }
 
     @Transactional
     public void revokeInvitation(UUID invitationId, String callerEmail) {
-        StaffInvitation invitation = invitationRepository.findById(invitationId)
-                .orElseThrow(() -> new IllegalArgumentException("Invitation not found"));
-
-        if (invitation.getStatus() != InvitationStatus.PENDING) {
-            throw new IllegalStateException("Only PENDING invitations can be revoked.");
-        }
-
-        invitation.setStatus(InvitationStatus.REVOKED);
-        invitationRepository.save(invitation);
-
-        auditService.log("STAFF_INVITATION_REVOKED", "STAFF_INVITATION", invitationId.toString(),
-                "Revoked invitation for " + invitation.getEmail());
+        throw new IllegalStateException("Staff invitations are disabled. All users must create an account and sign in through the normal login page.");
     }
 
     @Transactional
     public StaffInvitationResponse resendInvitation(UUID invitationId, String callerEmail) {
-        StaffInvitation invitation = invitationRepository.findById(invitationId)
-                .orElseThrow(() -> new IllegalArgumentException("Invitation not found"));
-
-        String newToken = UUID.randomUUID().toString();
-        invitation.setToken(newToken);
-        invitation.setStatus(InvitationStatus.PENDING);
-        invitation.setExpiresAt(LocalDateTime.now().plusHours(48));
-
-        StaffInvitation saved = invitationRepository.save(invitation);
-
-        emailService.sendStaffInvitation(saved.getEmail(), saved.getRole().name(), newToken);
-
-        auditService.log("STAFF_INVITATION_RESENT", "STAFF_INVITATION", invitationId.toString(),
-                "Resent invitation to " + saved.getEmail());
-
-        return mapToInvitationResponse(saved);
+        throw new IllegalStateException("Staff invitations are disabled. All users must create an account and sign in through the normal login page.");
     }
 
     @Transactional
@@ -161,6 +89,46 @@ public class StaffService {
     }
 
     @Transactional
+    public StaffResponse authorizeStaff(UUID staffId, String callerEmail) {
+        User caller = userRepository.findByEmail(callerEmail)
+                .orElseThrow(() -> new AccessDeniedException("Caller not found"));
+
+        User target = userRepository.findById(staffId)
+                .orElseThrow(() -> new IllegalArgumentException("Staff user not found"));
+
+        if (target.getRole() == Role.ROLE_SUPER_ADMIN) {
+            throw new AccessDeniedException("Super Admin account cannot be modified.");
+        }
+
+        // Strict separation of authorization duties:
+        // - Super Admin ONLY authorizes Admin / Front Office (ROLE_ADMIN) accounts.
+        // - Admin / Front Office ONLY authorizes Trainer (ROLE_TRAINER) accounts.
+        if (target.getRole() == Role.ROLE_ADMIN) {
+            if (caller.getRole() != Role.ROLE_SUPER_ADMIN) {
+                throw new AccessDeniedException("Only the Super Administrator can authorize Admin / Front Office accounts.");
+            }
+        } else if (target.getRole() == Role.ROLE_TRAINER) {
+            if (caller.getRole() != Role.ROLE_ADMIN) {
+                throw new AccessDeniedException("Only the Admin / Front Office can authorize Trainer accounts. The Super Administrator only authorizes Admin / Front Office accounts.");
+            }
+        } else {
+            throw new IllegalArgumentException("Only pending Admin / Front Office or Trainer accounts require authorization.");
+        }
+
+        UserStatus previousStatus = target.getStatus();
+        target.setStatus(UserStatus.ACTIVE);
+        target.setEmailVerified(true);
+        User saved = userRepository.save(target);
+
+        auditService.log("STAFF_AUTHORIZED", "USER", saved.getId().toString(),
+                String.format("Authorized %s account for %s (%s -> ACTIVE) by %s (%s)",
+                        saved.getRole(), saved.getEmail(), previousStatus, caller.getEmail(), caller.getRole()),
+                caller.getEmail(), caller.getRole().name());
+
+        return mapToStaffResponse(saved);
+    }
+
+    @Transactional
     public StaffResponse updateStaffStatus(UUID staffId, UserStatus newStatus, String callerEmail) {
         User caller = userRepository.findByEmail(callerEmail)
                 .orElseThrow(() -> new AccessDeniedException("Caller not found"));
@@ -176,8 +144,18 @@ public class StaffService {
             throw new AccessDeniedException("Super Admin account status cannot be modified.");
         }
 
+        if (target.getRole() == Role.ROLE_ADMIN && caller.getRole() != Role.ROLE_SUPER_ADMIN) {
+            throw new AccessDeniedException("Only the Super Administrator can authorize or modify Admin / Front Office accounts.");
+        }
+        if (target.getRole() == Role.ROLE_TRAINER && caller.getRole() != Role.ROLE_ADMIN) {
+            throw new AccessDeniedException("Only the Admin / Front Office can authorize or modify Trainer accounts.");
+        }
+
         UserStatus oldStatus = target.getStatus();
         target.setStatus(newStatus);
+        if (newStatus == UserStatus.ACTIVE) {
+            target.setEmailVerified(true);
+        }
         if (newStatus == UserStatus.SUSPENDED) {
             target.setTokenVersion(target.getTokenVersion() + 1);
         }

@@ -1,5 +1,5 @@
 export type Role = 'ROLE_SUPER_ADMIN' | 'ROLE_ADMIN' | 'ROLE_TRAINER' | 'ROLE_MEMBER';
-export type UserStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
+export type UserStatus = 'ACTIVE' | 'PENDING_APPROVAL' | 'INACTIVE' | 'SUSPENDED';
 export type SubscriptionStatus = 'ACTIVE' | 'FROZEN' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED' | 'EXPIRING_SOON' | 'PENDING' | 'NOT_STARTED' | 'NO_PLAN';
 /** New payments are CASH or MPESA; other values only appear on historical records. */
 export type PaymentMethod = 'CASH' | 'MPESA' | 'CARD' | 'BANK_TRANSFER' | 'STRIPE';
@@ -364,4 +364,54 @@ export interface WebhookEventResponse {
   errorMessage?: string;
   createdAt: string;
 }
+
+export interface TrainerRegisterEntry {
+  trainerId: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  status: UserStatus;
+  checkedInToday: boolean;
+  checkInId?: string;
+  checkInTime?: string;
+  checkOutTime?: string;
+  checkedInBy?: string;
+  notes?: string;
+  monthlyClockIns: number;
+  assignedMembersCount: number;
+}
+
+export interface MemberRegisterEntry {
+  memberProfileId: string;
+  userId: string;
+  memberCode: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  assignedTrainerName: string;
+  subscriptionStatus: SubscriptionStatus;
+  planName: string;
+  planPrice: number;
+  planEndDate?: string;
+  daysRemaining: number;
+  accessGranted: boolean;
+  checkedInToday: boolean;
+  todayCheckInTime?: string;
+  checkedInBy?: string;
+  subscriptionCheckIns: number;
+  totalCheckIns: number;
+  attendanceRatePercent: number;
+  costPerVisit: number;
+}
+
+export interface AttendanceRegisterResponse {
+  date: string;
+  totalTrainers: number;
+  presentTrainers: number;
+  totalMembers: number;
+  presentMembers: number;
+  trainers: TrainerRegisterEntry[];
+  members: MemberRegisterEntry[];
+}
+
 

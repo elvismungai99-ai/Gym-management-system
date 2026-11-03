@@ -19,7 +19,7 @@ const ADMINS: Role[] = ['ROLE_SUPER_ADMIN', 'ROLE_ADMIN'];
 const NAV_ITEMS: NavItem[] = [
   { to: '/admin', label: 'Admin Management', icon: LayoutDashboard, iconClass: 'text-blue-300', roles: ADMINS },
   { to: '/check-in', label: 'Front-Desk Check-in', icon: UserCheck, iconClass: 'text-emerald-400', roles: STAFF },
-  { to: '/trainer', label: 'Workout Builder', icon: CalendarDays, iconClass: 'text-indigo-400', roles: STAFF },
+  { to: '/trainer', label: 'Workout Builder', icon: CalendarDays, iconClass: 'text-indigo-400', roles: ['ROLE_TRAINER'] },
   { to: '/member', label: 'My Progress', icon: Activity, iconClass: 'text-cyan-400', roles: ['ROLE_MEMBER'] },
 ];
 

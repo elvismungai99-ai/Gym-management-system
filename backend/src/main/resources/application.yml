@@ -19,9 +19,11 @@ spring:
   # Local secrets (Daraja keys, JWT secret, SMTP) live in backend/.env, which git ignores.
   # Format: KEY=value per line, e.g. MPESA_CONSUMER_KEY=...
   config:
-    import: "optional:file:./.env[.properties]"
+    import:
+      - "optional:file:./.env[.properties]"
+      - "optional:file:./backend/.env[.properties]"
   profiles:
-    active: ${SPRING_PROFILES_ACTIVE:dev}
+    active: ${SPRING_PROFILES_ACTIVE:dev,postgres}
   application:
     name: gym-management-backend
   jpa:
@@ -47,39 +49,56 @@ app:
   jwt:
     # MUST be overridden in every non-dev environment (startup fails otherwise)
     secret: "${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}"
+    issuer: "${JWT_ISSUER:apexgym-api}"
     access-expiration-ms: ${JWT_ACCESS_EXPIRATION_MS:900000} # 15 minutes
     refresh-expiration-ms: ${JWT_REFRESH_EXPIRATION_MS:604800000} # 7 days
-    refresh-reuse-grace-seconds: 20
-    expiration-ms: 900000 # Backward compatibility fallback (15 min)
+    refresh-reuse-grace-seconds: ${JWT_REFRESH_REUSE_GRACE_SECONDS:20}
+    expiration-ms: ${JWT_ACCESS_EXPIRATION_MS:900000} # Backward compatibility fallback (15 min)
   auth:
+    email-verification-expiry-hours: ${EMAIL_VERIFICATION_EXPIRY_HOURS:24}
+    password-reset-expiry-hours: ${PASSWORD_RESET_EXPIRY_HOURS:1}
+    staff-invitation-expiry-hours: ${STAFF_INVITATION_EXPIRY_HOURS:48}
     refresh-cookie:
       secure: ${REFRESH_COOKIE_SECURE:true}
-      same-site: Strict
+      same-site: "${REFRESH_COOKIE_SAME_SITE:Strict}"
   mail:
     from: "${MAIL_FROM:ApexGym <no-reply@apexgym.local>}"
-    log-links: false
+    log-links: ${MAIL_LOG_LINKS:false}
   scheduling:
     enabled: ${SCHEDULING_ENABLED:true}
   security:
-    max-failed-attempts: 5
-    lockout-duration-minutes: 15
+    max-failed-attempts: ${SECURITY_MAX_FAILED_ATTEMPTS:5}
+    lockout-duration-minutes: ${SECURITY_LOCKOUT_DURATION_MINUTES:15}
     # Comma-separated IPs of reverse proxies allowed to set X-Forwarded-For (e.g. nginx)
     trusted-proxies: "${TRUSTED_PROXIES:}"
-    max-request-body-bytes: 1048576
+    max-request-body-bytes: ${MAX_REQUEST_BODY_BYTES:1048576}
   rate-limiting:
-    enabled: true
-    auth-limit: 10
-    auth-window-seconds: 60
-    api-limit: 100
-    api-window-seconds: 60
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    auth-limit: ${RATE_LIMIT_AUTH_MAX:10}
+    auth-window-seconds: ${RATE_LIMIT_AUTH_WINDOW_SECONDS:60}
+    api-limit: ${RATE_LIMIT_API_MAX:100}
+    api-window-seconds: ${RATE_LIMIT_API_WINDOW_SECONDS:60}
 
 gym:
+  branding:
+    name: "${GYM_NAME:ApexGym}"
+    header-title: "${GYM_HEADER_TITLE:APEXGYM FITNESS}"
+    contact-line: "${GYM_CONTACT_LINE:Nairobi, Kenya | support@apexgym.co.ke}"
+    tax-line: "${GYM_TAX_LINE:Official Electronic Membership Receipt}"
+    terms-line: "${GYM_TERMS_LINE:All memberships include floor access and standard facilities. Fees are subject to gym policy.}"
+    billing-contact-line: "${GYM_BILLING_CONTACT_LINE:For billing enquiries or freeze requests, visit the front desk or contact support.}"
+  member-code-prefix: "${GYM_MEMBER_CODE_PREFIX:GYM}"
   check-in:
-    duplicate-window-minutes: 10
+    duplicate-window-minutes: ${CHECKIN_DUPLICATE_WINDOW_MINUTES:10}
+    expiring-soon-days: ${CHECKIN_EXPIRING_SOON_DAYS:7}
+    search-limit: ${CHECKIN_SEARCH_LIMIT:25}
   lifecycle:
-    # Expire lapsed memberships, lift finished freezes, send renewal reminders (EAT)
-    daily-cron: "0 0 6 * * ?"
+    # Expire lapsed memberships, lift finished freezes, send renewal reminders
+    daily-cron: "${GYM_LIFECYCLE_CRON:0 0 6 * * ?}"
+    timezone: "${GYM_TIMEZONE:Africa/Nairobi}"
+    reminder-days-before: ${GYM_REMINDER_DAYS_BEFORE:3}
   payment:
+    currency: "${GYM_CURRENCY:KES}"
     # Payments are Cash (front desk) or M-Pesa (Daraja STK Push). Leave the Daraja keys
     # empty to run cash-only; M-Pesa appears automatically once they are set.
     mpesa:
@@ -95,14 +114,19 @@ gym:
       callback-url: "${MPESA_CALLBACK_URL:}"
       callback-token: "${MPESA_CALLBACK_TOKEN:}"
       allowed-ips: "${MPESA_ALLOWED_IPS:}"
-      reconcile-interval-ms: 30000
+      reconcile-interval-ms: ${MPESA_RECONCILE_INTERVAL_MS:30000}
+      duplicate-prompt-window-seconds: ${MPESA_DUPLICATE_WINDOW_SECONDS:90}
+      first-query-after-seconds: ${MPESA_FIRST_QUERY_AFTER_SECONDS:8}
+      min-query-interval-seconds: ${MPESA_MIN_QUERY_INTERVAL_SECONDS:10}
+      rate-limit-backoff-seconds: ${MPESA_RATE_LIMIT_BACKOFF_SECONDS:30}
+      expire-after-minutes: ${MPESA_EXPIRE_AFTER_MINUTES:10}
 ---
 spring:
   config:
     activate:
       on-profile: dev
   datasource:
-    url: jdbc:h2:mem:gymdb;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    url: "${DEV_DB_URL:jdbc:h2:file:${app.dev.db.path:./data/gymdb};MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_ON_EXIT=FALSE}"
     driver-class-name: org.h2.Driver
     username: sa
     password: ""

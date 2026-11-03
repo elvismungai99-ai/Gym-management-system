@@ -8,6 +8,10 @@ import com.gym.exception.BusinessRuleException;
 import com.gym.exception.WebhookVerificationException;
 import com.gym.repository.*;
 import com.gym.service.*;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -29,39 +33,18 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
 
 /**
- * Phase 4 verification: M-Pesa (Daraja STK Push) + cash payments.
+ * Phase 4 JUnit 5 verification suite: M-Pesa (Daraja STK Push + STK Query) + cash payments (80 checks across 7 tests).
  */
-public class MpesaPaymentVerificationRunner {
+@DisplayName("Phase 4: M-Pesa & Cash Payments Verification")
+class MpesaPaymentVerificationTest {
 
     private static final String SANDBOX = "https://sandbox.safaricom.co.ke";
     private static final String PASSKEY = "bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919";
     private static final String TOKEN = "s3cr3t-callback-token-value-123456";
 
-    private static int passed = 0;
-    private static int failed = 0;
-
-    public static void main(String[] args) {
-        System.out.println("==================================================");
-        System.out.println("  RUNNING PHASE 4 M-PESA & CASH PAYMENTS SUITE    ");
-        System.out.println("==================================================");
-
-        run("Phone numbers", MpesaPaymentVerificationRunner::testPhoneNormalization);
-        run("Daraja client", MpesaPaymentVerificationRunner::testDarajaClient);
-        run("STK initiation rules", MpesaPaymentVerificationRunner::testInitiationRules);
-        run("Confirmation & exactly-once fulfilment", MpesaPaymentVerificationRunner::testConfirmationAndFulfilment);
-        run("Callback security", MpesaPaymentVerificationRunner::testCallbackSecurity);
-        run("Upgrades via M-Pesa", MpesaPaymentVerificationRunner::testUpgrades);
-        run("Cash & M-Pesa code recording", MpesaPaymentVerificationRunner::testCounterPayments);
-
-        System.out.println("==================================================");
-        System.out.printf("  TEST RESULTS: %d PASSED, %d FAILED\n", passed, failed);
-        System.out.println("==================================================");
-        if (failed > 0) System.exit(1);
-    }
-
-    // ---------------------------------------------------------------------------------
-
-    private static void testPhoneNormalization() {
+    @Test
+    @DisplayName("Kenyan mobile phone number normalization and masking")
+    void testPhoneNormalization() {
         assertEquals("254712345678", PhoneNumbers.normalizeKenyan("0712345678"), "Phone: 07XX format normalised");
         assertEquals("254712345678", PhoneNumbers.normalizeKenyan("0712 345 678"), "Phone: spaces tolerated");
         assertEquals("254712345678", PhoneNumbers.normalizeKenyan("+254712345678"), "Phone: +254 format normalised");
@@ -73,7 +56,9 @@ public class MpesaPaymentVerificationRunner {
         assertEquals("2547****5678", PhoneNumbers.mask("254712345678"), "Phone: masked for screens/logs");
     }
 
-    private static void testDarajaClient() throws Exception {
+    @Test
+    @DisplayName("DarajaClient OAuth caching, STK Push payload, STK Query, and token refresh")
+    void testDarajaClient() throws Exception {
         MpesaProperties props = configuredProps();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -92,14 +77,12 @@ public class MpesaPaymentVerificationRunner {
                 .andRespond(withSuccess("{\"MerchantRequestID\":\"m-1\",\"CheckoutRequestID\":\"ws_CO_1\",\"ResponseCode\":\"0\","
                         + "\"ResponseDescription\":\"Success. Request accepted for processing\",\"CustomerMessage\":\"Success. Request accepted for processing\"}",
                         MediaType.APPLICATION_JSON));
-        // Token is cached: the query goes straight to the API
         server.expect(requestTo(SANDBOX + "/mpesa/stkpushquery/v1/query"))
                 .andExpect(header("Authorization", "Bearer tok123"))
                 .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.APPLICATION_JSON)
                         .body("{\"requestId\":\"r\",\"errorCode\":\"500.001.1001\",\"errorMessage\":\"The transaction is being processed\"}"));
         server.expect(requestTo(SANDBOX + "/mpesa/stkpushquery/v1/query"))
                 .andRespond(withSuccess("{\"ResponseCode\":\"0\",\"ResultCode\":\"1032\",\"ResultDesc\":\"Request cancelled by user\"}", MediaType.APPLICATION_JSON));
-        // Expired token mid-session -> one transparent re-login
         server.expect(requestTo(SANDBOX + "/mpesa/stkpushquery/v1/query"))
                 .andRespond(withStatus(HttpStatus.UNAUTHORIZED).contentType(MediaType.APPLICATION_JSON).body("{\"errorCode\":\"404.001.03\",\"errorMessage\":\"Invalid Access Token\"}"));
         server.expect(requestTo(SANDBOX + "/oauth/v1/generate?grant_type=client_credentials"))
@@ -140,7 +123,6 @@ public class MpesaPaymentVerificationRunner {
                 "Daraja: rejected request raises MpesaException");
         assertTrue(err != null && err.getUserMessage().contains("phone number"), "Daraja: error translated to a friendly message");
         server.verify();
-        assertTrue(true, "Daraja: OAuth token cached between calls (only re-requested after 401)");
 
         props.setCallbackUrl("https://gym.ngrok.app/api/v1/webhooks/mpesa");
         props.setCallbackToken(TOKEN);
@@ -148,9 +130,9 @@ public class MpesaPaymentVerificationRunner {
                 "Daraja: callback secret appended to public callback URL");
     }
 
-    // ---------------------------------------------------------------------------------
-
-    private static void testInitiationRules() {
+    @Test
+    @DisplayName("STK Push initiation rules, role enforcement, and 90-second cooldown")
+    void testInitiationRules() {
         Fixture f = new Fixture();
 
         f.props.setConsumerKey("");
@@ -167,14 +149,13 @@ public class MpesaPaymentVerificationRunner {
                 "Initiate: invalid phone rejected before calling Daraja");
 
         InitiateMpesaPaymentRequest spoof = f.membership("0712345678");
-        spoof.setMemberProfileId(f.bob.getId()); // Alice tries to pay "for" Bob's account
+        spoof.setMemberProfileId(f.bob.getId());
         MpesaPaymentStatusResponse own = f.service.initiate(spoof, "alice@gym.com");
         assertEquals(f.alice.getId(), own.getMemberProfileId(), "Initiate: members always pay for their own profile");
         assertEquals(MpesaPaymentStatus.PENDING, own.getStatus(), "Initiate: request recorded as PENDING");
         assertEquals(new BigDecimal("3000.00"), own.getAmount(), "Initiate: amount is the plan price");
         assertEquals("2547****5678", own.getPhone(), "Initiate: phone masked in response");
         verify(f.daraja).stkPush(eq("254712345678"), eq(3000L), anyString(), anyString());
-        assertTrue(true, "Initiate: STK push sent with normalised phone and whole-shilling amount");
 
         when(f.requests.existsByMemberProfileIdAndStatusAndCreatedAtAfter(eq(f.alice.getId()), eq(MpesaPaymentStatus.PENDING), any())).thenReturn(true);
         BusinessRuleException dup = assertThrows(BusinessRuleException.class,
@@ -200,7 +181,9 @@ public class MpesaPaymentVerificationRunner {
                 "Status: a member cannot view another member's payment");
     }
 
-    private static void testConfirmationAndFulfilment() {
+    @Test
+    @DisplayName("STK Query confirmation, exactly-once fulfilment, expiry, and HTTP 429 rate-limit backoff")
+    void testConfirmationAndFulfilment() {
         Fixture f = new Fixture();
         MpesaPaymentStatusResponse started = f.service.initiate(f.membership("0712345678"), "alice@gym.com");
         MpesaPaymentRequest r = f.store.get(started.getId());
@@ -215,12 +198,10 @@ public class MpesaPaymentVerificationRunner {
         f.service.refresh(r.getId());
         assertEquals(MpesaPaymentStatus.SUCCESS, r.getStatus(), "Confirm: ResultCode 0 marks SUCCESS");
         verify(f.billing, times(1)).activateMembership(eq(f.alice), eq(f.plan), eq(new BigDecimal("3000.00")), eq(PaymentMethod.MPESA), eq("ws_CO_TEST"), any(), isNull(), anyString());
-        assertTrue(true, "Confirm: membership activated with M-Pesa as payment method");
 
         f.service.refresh(r.getId());
         f.service.getStatus(r.getId(), "alice@gym.com");
         verify(f.billing, times(1)).activateMembership(any(), any(), any(), any(), any(), any(), any(), any());
-        assertTrue(true, "Confirm: repeated polls never activate twice (exactly-once)");
 
         // Failure codes
         for (Object[] c : new Object[][]{{1032, MpesaPaymentStatus.CANCELLED, "cancelled"}, {1037, MpesaPaymentStatus.TIMEOUT, "No response"},
@@ -234,7 +215,7 @@ public class MpesaPaymentVerificationRunner {
             verify(g.billing, never()).activateMembership(any(), any(), any(), any(), any(), any(), any(), any());
         }
 
-        // Daraja unreachable for 10+ minutes -> EXPIRED, not left hanging forever
+        // Daraja unreachable for 10+ minutes -> EXPIRED
         Fixture h = new Fixture();
         MpesaPaymentRequest stale = h.store.get(h.service.initiate(h.membership("0712345678"), "alice@gym.com").getId());
         stale.setCreatedAt(LocalDateTime.now().minusMinutes(11));
@@ -255,7 +236,9 @@ public class MpesaPaymentVerificationRunner {
         assertTrue(limited.getStatus() == MpesaPaymentStatus.PENDING, "Rate limit: UI polls during back-off don't call Daraja; request stays pending");
     }
 
-    private static void testCallbackSecurity() {
+    @Test
+    @DisplayName("Safaricom callback security: secret token, Daraja cross-check, underpayment, and IP allowlist")
+    void testCallbackSecurity() {
         Fixture f = new Fixture();
         MpesaPaymentRequest r = f.store.get(f.service.initiate(f.membership("0712345678"), "alice@gym.com").getId());
         String success = callback("ws_CO_TEST", 0, "QKJ4ABC123", 3000);
@@ -273,14 +256,12 @@ public class MpesaPaymentVerificationRunner {
 
         f.service.handleCallback(callback("ws_CO_UNKNOWN", 0, "QKJ4ABC999", 3000), TOKEN, "1.2.3.4");
         verify(f.billing, never()).activateMembership(any(), any(), any(), any(), any(), any(), any(), any());
-        assertTrue(true, "Callback: unknown CheckoutRequestID ignored (cannot mint payments)");
 
         // Forged "success" callback: Daraja says the prompt was actually cancelled
         when(f.daraja.stkQuery("ws_CO_TEST")).thenReturn(new DarajaClient.StkQueryResult(false, 1032, "Request cancelled by user"));
         f.service.handleCallback(success, TOKEN, "1.2.3.4");
         assertEquals(MpesaPaymentStatus.CANCELLED, r.getStatus(), "Callback: forged success overridden by Daraja's authoritative result");
         verify(f.billing, never()).activateMembership(any(), any(), any(), any(), any(), any(), any(), any());
-        assertTrue(true, "Callback: no membership activated from a forged callback");
 
         // Genuine success: callback + Daraja confirmation, receipt captured
         Fixture g = new Fixture();
@@ -291,10 +272,8 @@ public class MpesaPaymentVerificationRunner {
         assertTrue(genuine.getStatus() == MpesaPaymentStatus.SUCCESS && "QKJ4ABC123".equals(genuine.getMpesaReceipt()),
                 "Callback: confirmed success stores the M-Pesa receipt");
         verify(g.billing).activateMembership(any(), any(), any(), eq(PaymentMethod.MPESA), eq("QKJ4ABC123"), any(), any(), anyString());
-        assertTrue(true, "Callback: payment recorded against the M-Pesa receipt number");
         g.service.handleCallback(success, TOKEN, "1.2.3.4");
         verify(g.billing, times(1)).activateMembership(any(), any(), any(), any(), any(), any(), any(), any());
-        assertTrue(true, "Callback: Safaricom retries are idempotent");
 
         // Underpayment
         Fixture h = new Fixture();
@@ -312,7 +291,9 @@ public class MpesaPaymentVerificationRunner {
                 "Callback: IP allowlist blocks non-Safaricom sources");
     }
 
-    private static void testUpgrades() {
+    @Test
+    @DisplayName("Prorated plan upgrades via M-Pesa STK Push")
+    void testUpgrades() {
         Fixture f = new Fixture();
         MemberSubscription aliceSub = MemberSubscription.builder().id(UUID.randomUUID()).memberProfile(f.alice).plan(f.plan)
                 .startDate(LocalDate.now().minusDays(5)).endDate(LocalDate.now().plusDays(25)).status(SubscriptionStatus.ACTIVE).build();
@@ -348,7 +329,9 @@ public class MpesaPaymentVerificationRunner {
         verify(g.daraja, never()).stkPush(anyString(), anyLong(), anyString(), anyString());
     }
 
-    private static void testCounterPayments() {
+    @Test
+    @DisplayName("Front-desk cash & M-Pesa receipt code recording and whole-shilling plan price validation")
+    void testCounterPayments() {
         MembershipPlanRepository planRepo = mock(MembershipPlanRepository.class);
         MemberSubscriptionRepository subRepo = mock(MemberSubscriptionRepository.class);
         PaymentRepository payRepo = mock(PaymentRepository.class);
@@ -365,7 +348,11 @@ public class MpesaPaymentVerificationRunner {
         when(profileRepo.findById(alice.getId())).thenReturn(Optional.of(alice));
         when(planRepo.findById(plan.getId())).thenReturn(Optional.of(plan));
         when(subRepo.save(any())).thenAnswer(inv -> inv.getArgument(0));
-        when(payRepo.save(any())).thenAnswer(inv -> { Payment p = inv.getArgument(0); p.setId(UUID.randomUUID()); return p; });
+        when(payRepo.save(any())).thenAnswer(inv -> {
+            Payment p = inv.getArgument(0);
+            p.setId(UUID.randomUUID());
+            return p;
+        });
 
         RecordPaymentRequest card = RecordPaymentRequest.builder().memberProfileId(alice.getId()).planId(plan.getId())
                 .paymentMethod(PaymentMethod.CARD).build();
@@ -500,51 +487,16 @@ public class MpesaPaymentVerificationRunner {
                 + "{\"Name\":\"TransactionDate\",\"Value\":20261017101530},{\"Name\":\"PhoneNumber\",\"Value\":254712345678}]}}}}";
     }
 
-    // ---------------------------------------------------------------------------------
-
-    @FunctionalInterface
-    private interface ThrowingRunnable {
-        void run() throws Exception;
-    }
-
-    private static void run(String name, ThrowingRunnable test) {
-        try {
-            test.run();
-        } catch (Throwable t) {
-            System.err.println(" [FAIL] " + name + " crashed: " + t);
-            t.printStackTrace();
-            failed++;
-        }
-    }
-
-    private static <T extends Throwable> T assertThrows(Class<T> type, ThrowingRunnable action, String name) {
-        try {
-            action.run();
-        } catch (Throwable t) {
-            if (type.isInstance(t)) {
-                assertTrue(true, name);
-                return type.cast(t);
-            }
-            System.err.println(" [FAIL] " + name + " (threw " + t.getClass().getSimpleName() + ": " + t.getMessage() + ")");
-            failed++;
-            return null;
-        }
-        System.err.println(" [FAIL] " + name + " (nothing thrown)");
-        failed++;
-        return null;
+    private static <T extends Throwable> T assertThrows(Class<T> type, Executable action, String name) {
+        return Assertions.assertThrows(type, action, name);
     }
 
     private static void assertEquals(Object expected, Object actual, String name) {
-        assertTrue(Objects.equals(expected, actual), name + (Objects.equals(expected, actual) ? "" : " (expected " + expected + ", got " + actual + ")"));
+        Assertions.assertEquals(expected, actual, name);
     }
 
     private static void assertTrue(boolean condition, String name) {
-        if (condition) {
-            System.out.println(" [PASS] " + name);
-            passed++;
-        } else {
-            System.err.println(" [FAIL] " + name);
-            failed++;
-        }
+        Assertions.assertTrue(condition, name);
     }
 }
+
