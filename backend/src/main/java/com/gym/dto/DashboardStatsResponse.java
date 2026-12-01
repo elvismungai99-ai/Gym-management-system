@@ -15,4 +15,6 @@ public class DashboardStatsResponse {
     private long todayCheckIns;
     private BigDecimal monthlyRevenue;
     private long expiringSoonCount;
+    private long currentFloorOccupancy;
+    private long atRiskMembersCount;
 }

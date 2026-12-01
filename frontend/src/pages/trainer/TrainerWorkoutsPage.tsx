@@ -3,6 +3,7 @@ import { memberApi, workoutApi, getErrorMessage } from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../components/ui/Toast';
 import { Exercise, WorkoutRoutine, RoutineItem } from '../../types';
+import { TrainerClientInsights } from '../../components/trainer/TrainerClientInsights';
 import { Dumbbell, Plus, Trash2, Calendar, Target } from 'lucide-react';
 
 export const TrainerWorkoutsPage: React.FC = () => {
@@ -421,6 +422,8 @@ export const TrainerWorkoutsPage: React.FC = () => {
           ))
         )}
       </div>
+
+      {selectedMemberId && <TrainerClientInsights memberProfileId={selectedMemberId} />}
     </div>
   );
 };

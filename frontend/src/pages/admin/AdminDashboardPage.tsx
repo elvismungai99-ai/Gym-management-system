@@ -20,6 +20,8 @@ import {
 import { StatusBadge } from '../../components/Badge';
 import { Avatar } from '../../components/ui/Avatar';
 import { MpesaPayment } from '../../components/payments/MpesaPayment';
+import { AnalyticsRetentionTab } from '../../components/admin/AnalyticsRetentionTab';
+import { PtPackagesTab } from '../../components/admin/PtPackagesTab';
 import { usePaymentOptions } from '../../hooks/usePaymentOptions';
 import { formatCurrency, formatTime } from '../../utils/format';
 import { useAuth } from '../../context/AuthContext';
@@ -52,6 +54,7 @@ import {
   CheckSquare,
   Square,
   LogOut,
+  Dumbbell,
 } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
@@ -59,7 +62,7 @@ export const AdminDashboardPage: React.FC = () => {
   const toast = useToast();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [plans, setPlans] = useState<MembershipPlan[]>([]);
-  const [activeTab, setActiveTab] = useState<'members' | 'register' | 'staff' | 'plans' | 'payments' | 'audit'>('members');
+  const [activeTab, setActiveTab] = useState<'members' | 'register' | 'staff' | 'plans' | 'payments' | 'pt' | 'analytics' | 'audit'>('members');
 
   // Attendance register & value-for-money state
   const [registerData, setRegisterData] = useState<AttendanceRegisterResponse | null>(null);
@@ -777,6 +780,31 @@ export const AdminDashboardPage: React.FC = () => {
         >
           <Receipt className="w-4 h-4 text-emerald-400" />
           <span>Revenue & Subscriptions ({invoiceTotalElements})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('pt')}
+          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'pt' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-white'
+          }`}
+        >
+          <Dumbbell className="w-4 h-4 text-indigo-400" />
+          <span>PT Packs</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('analytics')}
+          className={`pb-3 text-sm font-bold flex items-center space-x-2 border-b-2 whitespace-nowrap transition-colors ${
+            activeTab === 'analytics' ? 'border-blue-500 text-blue-400' : 'border-transparent text-slate-400 hover:text-white'
+          }`}
+        >
+          <TrendingUp className="w-4 h-4 text-cyan-400" />
+          <span>Retention & BI</span>
+          {(stats?.atRiskMembersCount ?? 0) > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold">
+              {stats?.atRiskMembersCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -2013,6 +2041,10 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {activeTab === 'pt' && <PtPackagesTab />}
+
+      {activeTab === 'analytics' && <AnalyticsRetentionTab />}
 
       {/* CREATE / EDIT PLAN MODAL (SUPER ADMIN ONLY) */}
       {isPlanModalOpen && isSuperAdmin && (

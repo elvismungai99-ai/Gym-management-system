@@ -9,8 +9,10 @@ import com.gym.repository.MemberProfileRepository;
 import com.gym.repository.MemberSubscriptionRepository;
 import com.gym.repository.TrainerCheckInRepository;
 import com.gym.repository.UserRepository;
+import com.gym.repository.WaiverSignatureRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
@@ -24,13 +26,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
-import java.util.UUID;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -49,6 +45,12 @@ public class CheckInService {
     private final TrainerCheckInRepository trainerCheckInRepository;
     private final UserRepository userRepository;
     private final AuditService auditService;
+
+    @Autowired(required = false)
+    private WaiverSignatureRepository waiverSignatureRepository;
+
+    @Autowired(required = false)
+    private QrPassService qrPassService;
 
     /** Re-entry within this window is treated as an accidental double scan / pass sharing. */
     @Value("${gym.check-in.duplicate-window-minutes:10}")
@@ -72,7 +74,28 @@ public class CheckInService {
                 ? memberProfileRepository.findAllPaged(firstPage).getContent()
                 : memberProfileRepository.searchMembersPaged(trimmed, firstPage).getContent();
 
-        return profiles.stream().map(this::mapToSearchResponse).collect(Collectors.toList());
+        if (profiles.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> ids = profiles.stream().map(MemberProfile::getId).toList();
+        Map<UUID, List<MemberSubscription>> subsByMember = subscriptionRepository.findByMemberProfileIdsWithPlan(ids)
+                .stream()
+                .collect(Collectors.groupingBy(s -> s.getMemberProfile().getId()));
+        Map<UUID, LocalDateTime> latestCheckInByMember = new HashMap<>();
+        for (Object[] row : checkInRepository.findLatestCheckInTimeByMemberIds(ids)) {
+            latestCheckInByMember.put((UUID) row[0], (LocalDateTime) row[1]);
+        }
+        Set<UUID> signedWaivers = waiverSignatureRepository != null
+                ? new HashSet<>(waiverSignatureRepository.findSignedMemberIds(ids, WaiverSignature.CURRENT_VERSION))
+                : Collections.emptySet();
+
+        return profiles.stream()
+                .map(p -> mapToSearchResponse(
+                        p,
+                        subsByMember.getOrDefault(p.getId(), Collections.emptyList()),
+                        latestCheckInByMember.get(p.getId()),
+                        signedWaivers.contains(p.getId())))
+                .collect(Collectors.toList());
     }
 
     /**
@@ -80,8 +103,11 @@ public class CheckInService {
      * covers today; a renewal chained to start in the future does not mask an expired one.
      */
     MembershipAccess resolveAccess(MemberProfile profile) {
-        List<MemberSubscription> subs = subscriptionRepository.findByMemberProfileIdOrderByCreatedAtDesc(profile.getId());
-        if (subs.isEmpty()) {
+        return resolveAccess(subscriptionRepository.findByMemberProfileIdOrderByCreatedAtDesc(profile.getId()));
+    }
+
+    MembershipAccess resolveAccess(List<MemberSubscription> subs) {
+        if (subs == null || subs.isEmpty()) {
             return new MembershipAccess("NO_PLAN", "None", null, 0L);
         }
 
@@ -132,11 +158,12 @@ public class CheckInService {
         return end;
     }
 
-    private MemberSearchResponse mapToSearchResponse(MemberProfile profile) {
+    private MemberSearchResponse mapToSearchResponse(MemberProfile profile,
+                                                     List<MemberSubscription> subs,
+                                                     LocalDateTime lastCheckIn,
+                                                     boolean waiverSigned) {
         User user = profile.getUser();
-        MembershipAccess access = resolveAccess(profile);
-        Optional<CheckIn> lastCheckIn = checkInRepository.findTopByMemberProfileIdOrderByCheckInTimeDesc(profile.getId());
-
+        MembershipAccess access = resolveAccess(subs);
         String trainerName = profile.getAssignedTrainer() != null ? profile.getAssignedTrainer().getFullName() : "Unassigned";
 
         return MemberSearchResponse.builder()
@@ -152,8 +179,9 @@ public class CheckInService {
                 .planEndDate(access.endDate())
                 .daysRemaining(access.daysRemaining())
                 .assignedTrainerName(trainerName)
-                .lastCheckIn(lastCheckIn.map(CheckIn::getCheckInTime).orElse(null))
+                .lastCheckIn(lastCheckIn)
                 .accessGranted(ACCESS_GRANTING_STATUSES.contains(access.status()))
+                .waiverSigned(waiverSigned)
                 .build();
     }
 
@@ -248,6 +276,48 @@ public class CheckInService {
             case "NOT_STARTED" -> memberName + "'s membership has not started yet.";
             default -> memberName + " does not have an active membership.";
         };
+    }
+
+    @Transactional
+    public CheckInResponse checkInByQr(QrCheckInRequest request, String staffEmail) {
+        String raw = request.getQrPayload();
+        String memberCode = (qrPassService != null
+                ? qrPassService.resolveMemberCode(raw)
+                : Optional.ofNullable(raw).map(String::trim).map(String::toUpperCase))
+                .orElseThrow(() -> new IllegalArgumentException("QR pass or member code is required."));
+
+        MemberProfile profile = memberProfileRepository.findByMemberCode(memberCode)
+                .orElseThrow(() -> new ResourceNotFoundException("No member found for code: " + memberCode));
+
+        CheckInRequest delegated = new CheckInRequest();
+        delegated.setMemberProfileId(profile.getId());
+        delegated.setNotes(request.getNotes() != null ? request.getNotes() : "QR pass check-in");
+        delegated.setOverride(request.getOverride());
+        delegated.setOverrideReason(request.getOverrideReason());
+        return processCheckIn(delegated, staffEmail);
+    }
+
+    @Transactional
+    public CheckInResponse checkOut(UUID checkInId, String staffEmail) {
+        User staff = staffEmail != null ? userRepository.findByEmail(staffEmail).orElse(null) : null;
+        if (staff != null && staff.getRole() == Role.ROLE_SUPER_ADMIN) {
+            throw new AccessDeniedException("Super Admin has view-only oversight on attendance.");
+        }
+        CheckIn checkIn = checkInRepository.findById(checkInId)
+                .orElseThrow(() -> new ResourceNotFoundException("Check-in record not found"));
+        if (checkIn.getCheckOutTime() == null) {
+            checkIn.setCheckOutTime(LocalDateTime.now());
+            checkIn = checkInRepository.saveAndFlush(checkIn);
+        }
+        return mapToCheckInResponse(checkIn, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<CheckInResponse> getActiveOnFloor() {
+        LocalDateTime startOfDay = LocalDate.now().atStartOfDay();
+        return checkInRepository.findActiveOnFloor(startOfDay).stream()
+                .map(c -> mapToCheckInResponse(c, null))
+                .collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
@@ -348,16 +418,52 @@ public class CheckInService {
 
         int presentTrainers = (int) trainerEntries.stream().filter(TrainerRegisterEntry::isCheckedInToday).count();
 
-        // 2. Member register entries with progress & value-for-money metrics
+        // 2. Member register entries with batch-loaded progress & value-for-money metrics (O(1) queries)
         List<CheckIn> dayMemberCheckIns = checkInRepository.findByCheckInTimeBetweenOrderByCheckInTimeDesc(startOfDay, endOfDay);
         Map<UUID, CheckIn> latestDayCheckInByMember = new LinkedHashMap<>();
         for (CheckIn ci : dayMemberCheckIns) {
             latestDayCheckInByMember.putIfAbsent(ci.getMemberProfile().getId(), ci);
         }
 
-        List<MemberProfile> profiles = memberProfileRepository.findAll();
+        List<MemberProfile> profiles = memberProfileRepository.findAllPaged(PageRequest.of(0, 1000)).getContent();
+        List<UUID> memberIds = profiles.stream().map(MemberProfile::getId).toList();
+
+        Map<UUID, List<MemberSubscription>> subsByMember = memberIds.isEmpty()
+                ? Collections.emptyMap()
+                : subscriptionRepository.findByMemberProfileIdsWithPlan(memberIds).stream()
+                        .collect(Collectors.groupingBy(s -> s.getMemberProfile().getId()));
+
+        Map<UUID, Long> totalCheckInsByMember = new HashMap<>();
+        if (!memberIds.isEmpty()) {
+            for (Object[] row : checkInRepository.countTotalByMemberIds(memberIds)) {
+                totalCheckInsByMember.put((UUID) row[0], (Long) row[1]);
+            }
+        }
+
+        LocalDate earliestSubStart = subsByMember.values().stream()
+                .flatMap(List::stream)
+                .map(MemberSubscription::getStartDate)
+                .filter(Objects::nonNull)
+                .min(LocalDate::compareTo)
+                .orElse(targetDate);
+
+        Map<UUID, List<LocalDateTime>> checkInTimestampsByMember = new HashMap<>();
+        if (!memberIds.isEmpty()) {
+            for (Object[] row : checkInRepository.findCheckInTimestampsForMembersSince(memberIds, earliestSubStart.atStartOfDay())) {
+                checkInTimestampsByMember
+                        .computeIfAbsent((UUID) row[0], k -> new ArrayList<>())
+                        .add((LocalDateTime) row[1]);
+            }
+        }
+
         List<MemberRegisterEntry> memberEntries = profiles.stream()
-                .map(profile -> mapToMemberRegisterEntry(profile, latestDayCheckInByMember.get(profile.getId()), targetDate))
+                .map(profile -> mapToMemberRegisterEntry(
+                        profile,
+                        latestDayCheckInByMember.get(profile.getId()),
+                        subsByMember.getOrDefault(profile.getId(), Collections.emptyList()),
+                        totalCheckInsByMember.getOrDefault(profile.getId(), 0L),
+                        checkInTimestampsByMember.getOrDefault(profile.getId(), Collections.emptyList()),
+                        targetDate))
                 .collect(Collectors.toList());
 
         int presentMembers = (int) memberEntries.stream().filter(MemberRegisterEntry::isCheckedInToday).count();
@@ -396,10 +502,14 @@ public class CheckInService {
                 .build();
     }
 
-    private MemberRegisterEntry mapToMemberRegisterEntry(MemberProfile profile, CheckIn dayCheckIn, LocalDate referenceDate) {
+    private MemberRegisterEntry mapToMemberRegisterEntry(MemberProfile profile,
+                                                         CheckIn dayCheckIn,
+                                                         List<MemberSubscription> subs,
+                                                         long totalCheckIns,
+                                                         List<LocalDateTime> memberTimestamps,
+                                                         LocalDate referenceDate) {
         User user = profile.getUser();
-        MembershipAccess access = resolveAccess(profile);
-        List<MemberSubscription> subs = subscriptionRepository.findByMemberProfileIdOrderByCreatedAtDesc(profile.getId());
+        MembershipAccess access = resolveAccess(subs);
 
         BigDecimal planPrice = BigDecimal.ZERO;
         long subscriptionCheckIns = 0;
@@ -416,7 +526,9 @@ public class CheckInService {
             planPrice = sub.getPlan() != null && sub.getPlan().getPrice() != null ? sub.getPlan().getPrice() : BigDecimal.ZERO;
             LocalDateTime subStart = sub.getStartDate().atStartOfDay();
             LocalDateTime subEnd = sub.getEndDate().atTime(LocalTime.MAX);
-            subscriptionCheckIns = checkInRepository.countByMemberProfileIdAndCheckInTimeBetween(profile.getId(), subStart, subEnd);
+            subscriptionCheckIns = memberTimestamps.stream()
+                    .filter(ts -> !ts.isBefore(subStart) && !ts.isAfter(subEnd))
+                    .count();
 
             LocalDate effectiveDay = referenceDate.isBefore(sub.getEndDate()) ? referenceDate : sub.getEndDate();
             long elapsedDays = Math.max(1L, ChronoUnit.DAYS.between(sub.getStartDate(), effectiveDay) + 1L);
@@ -428,7 +540,6 @@ public class CheckInService {
             }
         }
 
-        long totalCheckIns = checkInRepository.countByMemberProfileId(profile.getId());
         String trainerName = profile.getAssignedTrainer() != null ? profile.getAssignedTrainer().getFullName() : "Unassigned";
 
         return MemberRegisterEntry.builder()
@@ -463,6 +574,7 @@ public class CheckInService {
                 .memberName(c.getMemberProfile().getUser().getFullName())
                 .phone(c.getMemberProfile().getUser().getPhone())
                 .checkInTime(c.getCheckInTime())
+                .checkOutTime(c.getCheckOutTime())
                 .checkedInBy(c.getCheckedInByUser() != null ? c.getCheckedInByUser().getFullName() : "System")
                 .notes(c.getNotes())
                 .accessOverride(c.isAccessOverride())

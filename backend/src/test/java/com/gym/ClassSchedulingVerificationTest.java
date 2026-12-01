@@ -228,3 +228,4 @@ public class ClassSchedulingVerificationTest {
         verify(classBookingRepository, times(2)).save(any(ClassBooking.class));
     }
 }
+

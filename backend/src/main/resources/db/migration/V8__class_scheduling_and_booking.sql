@@ -47,3 +47,4 @@ CREATE INDEX idx_schedules_status ON class_schedules(status);
 CREATE INDEX idx_bookings_schedule ON class_bookings(schedule_id);
 CREATE INDEX idx_bookings_member ON class_bookings(member_profile_id);
 CREATE INDEX idx_bookings_status ON class_bookings(status);
+

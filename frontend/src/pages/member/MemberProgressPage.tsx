@@ -4,6 +4,8 @@ import { monitoringApi, workoutApi, memberApi, billingApi, getErrorMessage } fro
 import { useToast } from '../../components/ui/Toast';
 import { Modal } from '../../components/ui/Modal';
 import { MpesaPayment } from '../../components/payments/MpesaPayment';
+import { MemberPassAndWaiver } from '../../components/member/MemberPassAndWaiver';
+import { WorkoutLoggerSection } from '../../components/member/WorkoutLoggerSection';
 import { usePaymentOptions } from '../../hooks/usePaymentOptions';
 import { formatCurrency } from '../../utils/format';
 import {
@@ -409,6 +411,8 @@ export const MemberProgressPage: React.FC = () => {
       {/* TAB 1: FITNESS & WORKOUTS */}
       {activeTab === 'fitness' && (
         <div className="space-y-8">
+          <MemberPassAndWaiver memberProfile={memberProfile} onProfileUpdated={loadMemberData} />
+
           <div className="flex justify-end">
             <button
               onClick={() => setIsLogModalOpen(true)}
@@ -571,6 +575,10 @@ export const MemberProgressPage: React.FC = () => {
               ))}
             </div>
           </div>
+
+          {memberProfile?.memberProfileId && (
+            <WorkoutLoggerSection memberProfileId={memberProfile.memberProfileId} routines={routines} />
+          )}
         </div>
       )}
 
@@ -939,6 +947,10 @@ export const MemberProgressPage: React.FC = () => {
               </table>
             </div>
           </div>
+
+          {memberProfile?.memberProfileId && (
+            <WorkoutLoggerSection memberProfileId={memberProfile.memberProfileId} routines={routines} />
+          )}
         </div>
       )}
 

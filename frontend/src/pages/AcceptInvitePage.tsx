@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { authApi, getErrorMessage } from '../api/client';
+import { PasswordInput } from '../components/ui/PasswordInput';
 import { homePathFor, useAuth } from '../context/AuthContext';
 import { InvitationDetailsResponse } from '../types';
 import { Dumbbell, ShieldCheck, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
@@ -165,8 +166,7 @@ export const AcceptInvitePage: React.FC = () => {
                     <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                       Set Password
                     </label>
-                    <input
-                      type="password"
+                    <PasswordInput
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       required
@@ -178,8 +178,7 @@ export const AcceptInvitePage: React.FC = () => {
                     <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                       Confirm Password
                     </label>
-                    <input
-                      type="password"
+                    <PasswordInput
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       required

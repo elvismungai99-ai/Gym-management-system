@@ -50,3 +50,4 @@ public class ClassSchedule {
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt;
 }
+

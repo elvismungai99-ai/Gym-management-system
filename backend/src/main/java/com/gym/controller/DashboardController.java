@@ -1,5 +1,6 @@
 package com.gym.controller;
 
+import com.gym.dto.AnalyticsDTOs.DashboardAnalyticsResponse;
 import com.gym.dto.DashboardStatsResponse;
 import com.gym.service.DashboardService;
 import lombok.RequiredArgsConstructor;
@@ -20,5 +21,11 @@ public class DashboardController {
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
     public ResponseEntity<DashboardStatsResponse> getStats() {
         return ResponseEntity.ok(dashboardService.getStats());
+    }
+
+    @GetMapping("/analytics")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
+    public ResponseEntity<DashboardAnalyticsResponse> getAnalytics() {
+        return ResponseEntity.ok(dashboardService.getAnalytics());
     }
 }

@@ -41,4 +41,10 @@ public class MonitoringController {
     public ResponseEntity<List<BodyMetricResponse>> getBodyMetrics(@PathVariable UUID memberProfileId) {
         return ResponseEntity.ok(monitoringService.getBodyMetricsByMemberId(memberProfileId));
     }
+
+    @GetMapping("/workout-stats/member/{memberProfileId}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN') or @resourceSecurity.canAccessMember(authentication, #memberProfileId)")
+    public ResponseEntity<WorkoutStatsResponse> getWorkoutStats(@PathVariable UUID memberProfileId) {
+        return ResponseEntity.ok(monitoringService.getWorkoutStats(memberProfileId));
+    }
 }

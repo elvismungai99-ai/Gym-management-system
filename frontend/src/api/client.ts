@@ -36,6 +36,16 @@ import {
   BookClassResponse,
   ClassBooking,
   ClassRoster,
+  ClassAttendee,
+  WaiverStatus,
+  QrPass,
+  WorkoutLog,
+  WorkoutLogItem,
+  WorkoutStats,
+  DashboardAnalytics,
+  PtPackage,
+  PtSession,
+  PtSessionStatus,
 } from '../types';
 
 /*
@@ -323,6 +333,21 @@ export const checkInApi = {
     const res = await api.post<CheckInResponse>('/check-ins', { memberProfileId, ...options });
     return res.data;
   },
+  checkInByQr: async (
+    qrPayload: string,
+    options: { notes?: string; override?: boolean; overrideReason?: string } = {}
+  ): Promise<CheckInResponse> => {
+    const res = await api.post<CheckInResponse>('/check-ins/qr', { qrPayload, ...options });
+    return res.data;
+  },
+  checkOut: async (checkInId: string): Promise<CheckInResponse> => {
+    const res = await api.post<CheckInResponse>(`/check-ins/${checkInId}/checkout`);
+    return res.data;
+  },
+  getActiveOnFloor: async (): Promise<CheckInResponse[]> => {
+    const res = await api.get<CheckInResponse[]>('/check-ins/active');
+    return res.data;
+  },
   getToday: async (): Promise<CheckInResponse[]> => {
     const res = await api.get<CheckInResponse[]>('/check-ins/today');
     return res.data;
@@ -544,6 +569,35 @@ export const memberApi = {
     });
     return res.data;
   },
+  getMyQrPass: async (): Promise<QrPass> => {
+    const res = await api.get<QrPass>('/members/my/qr-pass');
+    return res.data;
+  },
+  getMyWaiver: async (): Promise<WaiverStatus> => {
+    const res = await api.get<WaiverStatus>('/members/my/waiver');
+    return res.data;
+  },
+  signMyWaiver: async (payload: {
+    signedFullName: string;
+    emergencyContactName?: string;
+    emergencyContactPhone?: string;
+    medicalConditions?: string;
+    parqCleared: boolean;
+    acceptedTerms: boolean;
+  }): Promise<WaiverStatus> => {
+    const res = await api.post<WaiverStatus>('/members/my/waiver', payload);
+    return res.data;
+  },
+  updateMyProfile: async (payload: {
+    phone?: string;
+    dateOfBirth?: string;
+    gender?: string;
+    emergencyContactName?: string;
+    emergencyContactPhone?: string;
+  }): Promise<MemberDetailResponse> => {
+    const res = await api.patch<MemberDetailResponse>('/members/my/profile', payload);
+    return res.data;
+  },
 };
 
 export const workoutApi = {
@@ -589,11 +643,34 @@ export const monitoringApi = {
     const res = await api.post<BodyMetric>('/monitoring/body-metrics', payload);
     return res.data;
   },
+  getWorkoutLogs: async (memberProfileId: string): Promise<WorkoutLog[]> => {
+    const res = await api.get<WorkoutLog[]>(`/monitoring/workout-logs/member/${memberProfileId}`);
+    return res.data;
+  },
+  logWorkout: async (payload: {
+    memberProfileId: string;
+    routineId?: string;
+    loggedDate: string;
+    durationMinutes?: number;
+    notes?: string;
+    items: WorkoutLogItem[];
+  }): Promise<WorkoutLog> => {
+    const res = await api.post<WorkoutLog>('/monitoring/workout-logs', payload);
+    return res.data;
+  },
+  getWorkoutStats: async (memberProfileId: string): Promise<WorkoutStats> => {
+    const res = await api.get<WorkoutStats>(`/monitoring/workout-stats/member/${memberProfileId}`);
+    return res.data;
+  },
 };
 
 export const dashboardApi = {
   getStats: async (): Promise<DashboardStats> => {
     const res = await api.get<DashboardStats>('/dashboard/stats');
+    return res.data;
+  },
+  getAnalytics: async (): Promise<DashboardAnalytics> => {
+    const res = await api.get<DashboardAnalytics>('/dashboard/analytics');
     return res.data;
   },
 };
@@ -613,6 +690,20 @@ export const classApi = {
     const res = await api.post<GymClass>('/classes', payload);
     return res.data;
   },
+  updateClass: async (
+    id: string,
+    payload: {
+      name: string;
+      description?: string;
+      category: string;
+      defaultCapacity: number;
+      defaultDurationMinutes: number;
+      active: boolean;
+    }
+  ): Promise<GymClass> => {
+    const res = await api.put<GymClass>(`/classes/${id}`, payload);
+    return res.data;
+  },
   getUpcomingSchedules: async (from?: string, to?: string): Promise<ClassSchedule[]> => {
     const res = await api.get<ClassSchedule[]>('/classes/schedules', {
       params: { from, to },
@@ -626,8 +717,18 @@ export const classApi = {
     startTime: string;
     endTime: string;
     capacity: number;
+    repeatWeeks?: number;
   }): Promise<ClassSchedule> => {
     const res = await api.post<ClassSchedule>('/classes/schedules', payload);
+    return res.data;
+  },
+  cancelSchedule: async (scheduleId: string): Promise<void> => {
+    await api.post(`/classes/schedules/${scheduleId}/cancel`);
+  },
+  markAttendance: async (bookingId: string, attended = true): Promise<ClassAttendee> => {
+    const res = await api.post<ClassAttendee>(`/classes/bookings/${bookingId}/attendance`, null, {
+      params: { attended },
+    });
     return res.data;
   },
   bookClass: async (scheduleId: string): Promise<BookClassResponse> => {
@@ -643,6 +744,47 @@ export const classApi = {
   },
   getScheduleRoster: async (scheduleId: string): Promise<ClassRoster> => {
     const res = await api.get<ClassRoster>(`/classes/schedules/${scheduleId}/roster`);
+    return res.data;
+  },
+};
+
+export const ptApi = {
+  createPackage: async (payload: {
+    memberProfileId: string;
+    trainerId: string;
+    packageName: string;
+    totalSessions: number;
+    pricePaid: number;
+    paymentMethod?: 'CASH' | 'MPESA';
+    mpesaReceipt?: string;
+    expiresAt?: string;
+  }): Promise<PtPackage> => {
+    const res = await api.post<PtPackage>('/pt/packages', payload);
+    return res.data;
+  },
+  getPackages: async (params?: { page?: number; size?: number }): Promise<PagedResponse<PtPackage>> => {
+    const res = await api.get<PagedResponse<PtPackage>>('/pt/packages', { params });
+    return res.data;
+  },
+  getMyPackages: async (): Promise<PtPackage[]> => {
+    const res = await api.get<PtPackage[]>('/pt/packages/my');
+    return res.data;
+  },
+  scheduleSession: async (payload: {
+    ptPackageId: string;
+    scheduledAt: string;
+    durationMinutes?: number;
+    notes?: string;
+  }): Promise<PtSession> => {
+    const res = await api.post<PtSession>('/pt/sessions', payload);
+    return res.data;
+  },
+  getMySessions: async (): Promise<PtSession[]> => {
+    const res = await api.get<PtSession[]>('/pt/sessions/my');
+    return res.data;
+  },
+  updateSessionStatus: async (id: string, status: PtSessionStatus): Promise<PtSession> => {
+    const res = await api.patch<PtSession>(`/pt/sessions/${id}/status`, null, { params: { status } });
     return res.data;
   },
 };

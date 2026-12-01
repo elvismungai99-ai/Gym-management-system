@@ -11,3 +11,4 @@ import java.util.UUID;
 public interface GymClassRepository extends JpaRepository<GymClass, UUID> {
     List<GymClass> findByActiveTrueOrderByNameAsc();
 }
+

@@ -1,5 +1,6 @@
 package com.gym.service;
 
+import com.gym.config.ClientIpResolver;
 import com.gym.exception.BusinessRuleException;
 import com.gym.exception.ResourceNotFoundException;
 import com.gym.dto.MemberDTOs.*;
@@ -7,6 +8,7 @@ import com.gym.dto.PagedResponse;
 import com.gym.entity.*;
 import com.gym.repository.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -14,12 +16,12 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -33,6 +35,15 @@ public class MemberService {
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
 
+    @Autowired(required = false)
+    private WaiverSignatureRepository waiverSignatureRepository;
+
+    @Autowired(required = false)
+    private QrPassService qrPassService;
+
+    @Autowired(required = false)
+    private ClientIpResolver clientIpResolver;
+
     @Value("${gym.member-code-prefix:GYM}")
     private String memberCodePrefix = "GYM";
 
@@ -41,9 +52,8 @@ public class MemberService {
 
     @Transactional(readOnly = true)
     public List<MemberDetailResponse> getAllMembers() {
-        return memberProfileRepository.findAll().stream()
-                .map(this::mapToMemberDetail)
-                .collect(Collectors.toList());
+        List<MemberProfile> profiles = memberProfileRepository.findAllPaged(PageRequest.of(0, 500)).getContent();
+        return mapMemberDetailsBatch(profiles);
     }
 
     @Transactional(readOnly = true)
@@ -57,8 +67,7 @@ public class MemberService {
             profilePage = memberProfileRepository.findAllPaged(pageable);
         }
 
-        List<MemberDetailResponse> mapped = profilePage.getContent().stream()
-                .map(this::mapToMemberDetail)
+        List<MemberDetailResponse> mapped = mapMemberDetailsBatch(profilePage.getContent()).stream()
                 .filter(m -> {
                     if (status != null && !status.trim().isEmpty() && !"ALL".equalsIgnoreCase(status)) {
                         return status.equalsIgnoreCase(m.getSubscriptionStatus());
@@ -74,7 +83,150 @@ public class MemberService {
     public MemberDetailResponse getMemberById(UUID memberProfileId) {
         MemberProfile profile = memberProfileRepository.findById(memberProfileId)
                 .orElseThrow(() -> new ResourceNotFoundException("Member not found"));
-        return mapToMemberDetail(profile);
+        return mapMemberDetailsBatch(List.of(profile)).get(0);
+    }
+
+    @Transactional(readOnly = true)
+    public QrPassResponse getMyQrPass(String email) {
+        User user = userRepository.findByEmail(email.trim().toLowerCase())
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        MemberProfile profile = memberProfileRepository.findByUserId(user.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
+
+        MemberDetailResponse detail = mapMemberDetailsBatch(List.of(profile)).get(0);
+        QrPassService.GeneratedQr qr = qrPassService != null
+                ? qrPassService.generateForMember(profile.getMemberCode())
+                : new QrPassService.GeneratedQr(profile.getMemberCode(), System.currentTimeMillis() / 1000L + 300);
+
+        return QrPassResponse.builder()
+                .memberCode(profile.getMemberCode())
+                .fullName(user.getFullName())
+                .qrPayload(qr.payload())
+                .expiresAtEpochSeconds(qr.expiresAtEpochSeconds())
+                .subscriptionStatus(detail.getSubscriptionStatus())
+                .planName(detail.getCurrentPlanName())
+                .waiverSigned(detail.isWaiverSigned())
+                .build();
+    }
+
+    @Transactional(readOnly = true)
+    public WaiverStatusResponse getMyWaiverStatus(String email) {
+        User user = userRepository.findByEmail(email.trim().toLowerCase())
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        MemberProfile profile = memberProfileRepository.findByUserId(user.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
+
+        if (waiverSignatureRepository == null) {
+            return WaiverStatusResponse.builder()
+                    .signed(false)
+                    .currentVersion(WaiverSignature.CURRENT_VERSION)
+                    .build();
+        }
+        return waiverSignatureRepository.findByMemberProfileIdAndWaiverVersion(profile.getId(), WaiverSignature.CURRENT_VERSION)
+                .map(w -> WaiverStatusResponse.builder()
+                        .signed(true)
+                        .currentVersion(w.getWaiverVersion())
+                        .signedFullName(w.getSignedFullName())
+                        .emergencyContactName(w.getEmergencyContactName())
+                        .emergencyContactPhone(w.getEmergencyContactPhone())
+                        .medicalConditions(w.getMedicalConditions())
+                        .parqCleared(w.isParqCleared())
+                        .signedAt(w.getSignedAt())
+                        .build())
+                .orElseGet(() -> WaiverStatusResponse.builder()
+                        .signed(false)
+                        .currentVersion(WaiverSignature.CURRENT_VERSION)
+                        .emergencyContactName(profile.getEmergencyContactName())
+                        .emergencyContactPhone(profile.getEmergencyContactPhone())
+                        .build());
+    }
+
+    @Transactional
+    public WaiverStatusResponse signMyWaiver(String email, SignWaiverRequest request) {
+        User user = userRepository.findByEmail(email.trim().toLowerCase())
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        MemberProfile profile = memberProfileRepository.findByUserId(user.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
+
+        if (request.getEmergencyContactName() != null && !request.getEmergencyContactName().isBlank()) {
+            profile.setEmergencyContactName(request.getEmergencyContactName().trim());
+        }
+        if (request.getEmergencyContactPhone() != null && !request.getEmergencyContactPhone().isBlank()) {
+            profile.setEmergencyContactPhone(request.getEmergencyContactPhone().trim());
+        }
+        memberProfileRepository.save(profile);
+
+        String ip = resolveIp();
+        WaiverSignature signature = waiverSignatureRepository
+                .findByMemberProfileIdAndWaiverVersion(profile.getId(), WaiverSignature.CURRENT_VERSION)
+                .orElseGet(() -> WaiverSignature.builder()
+                        .memberProfile(profile)
+                        .waiverVersion(WaiverSignature.CURRENT_VERSION)
+                        .build());
+        signature.setSignedFullName(request.getSignedFullName().trim());
+        signature.setEmergencyContactName(profile.getEmergencyContactName());
+        signature.setEmergencyContactPhone(profile.getEmergencyContactPhone());
+        signature.setMedicalConditions(request.getMedicalConditions());
+        signature.setParqCleared(request.isParqCleared());
+        signature.setAcceptedTerms(request.isAcceptedTerms());
+        signature.setIpAddress(ip);
+
+        WaiverSignature saved = waiverSignatureRepository.save(signature);
+        auditService.log("WAIVER_SIGNED", "MEMBER_PROFILE", profile.getId().toString(),
+                "Signed liability waiver " + saved.getWaiverVersion() + " (PAR-Q cleared=" + saved.isParqCleared() + ")",
+                email, user.getRole().name());
+
+        return WaiverStatusResponse.builder()
+                .signed(true)
+                .currentVersion(saved.getWaiverVersion())
+                .signedFullName(saved.getSignedFullName())
+                .emergencyContactName(saved.getEmergencyContactName())
+                .emergencyContactPhone(saved.getEmergencyContactPhone())
+                .medicalConditions(saved.getMedicalConditions())
+                .parqCleared(saved.isParqCleared())
+                .signedAt(saved.getSignedAt())
+                .build();
+    }
+
+    @Transactional
+    public MemberDetailResponse updateMyProfile(String email, UpdateMyProfileRequest request) {
+        User user = userRepository.findByEmail(email.trim().toLowerCase())
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        MemberProfile profile = memberProfileRepository.findByUserId(user.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Member profile not found"));
+
+        if (request.getPhone() != null) {
+            user.setPhone(request.getPhone().trim());
+            userRepository.save(user);
+        }
+        if (request.getDateOfBirth() != null) {
+            profile.setDateOfBirth(request.getDateOfBirth());
+        }
+        if (request.getGender() != null) {
+            profile.setGender(request.getGender().trim());
+        }
+        if (request.getEmergencyContactName() != null) {
+            profile.setEmergencyContactName(request.getEmergencyContactName().trim());
+        }
+        if (request.getEmergencyContactPhone() != null) {
+            profile.setEmergencyContactPhone(request.getEmergencyContactPhone().trim());
+        }
+        MemberProfile saved = memberProfileRepository.save(profile);
+        return mapMemberDetailsBatch(List.of(saved)).get(0);
+    }
+
+    private String resolveIp() {
+        try {
+            ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+            if (attrs != null && clientIpResolver != null) {
+                return clientIpResolver.resolve(attrs.getRequest());
+            }
+            if (attrs != null) {
+                return attrs.getRequest().getRemoteAddr();
+            }
+        } catch (Exception ignored) {
+        }
+        return "127.0.0.1";
     }
 
     @Transactional
@@ -139,10 +291,47 @@ public class MemberService {
         return mapToMemberDetail(saved);
     }
 
+    /** Batch-maps member profiles using 3 bulk queries instead of 3N queries for scalability. */
+    private List<MemberDetailResponse> mapMemberDetailsBatch(List<MemberProfile> profiles) {
+        if (profiles.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> ids = profiles.stream().map(MemberProfile::getId).toList();
+
+        Map<UUID, List<MemberSubscription>> subsByMember = subscriptionRepository.findByMemberProfileIdsWithPlan(ids)
+                .stream()
+                .collect(Collectors.groupingBy(s -> s.getMemberProfile().getId()));
+
+        Map<UUID, Long> checkInCounts = new HashMap<>();
+        for (Object[] row : checkInRepository.countTotalByMemberIds(ids)) {
+            checkInCounts.put((UUID) row[0], (Long) row[1]);
+        }
+
+        Set<UUID> signedWaivers = waiverSignatureRepository != null
+                ? new HashSet<>(waiverSignatureRepository.findSignedMemberIds(ids, WaiverSignature.CURRENT_VERSION))
+                : Collections.emptySet();
+
+        return profiles.stream()
+                .map(p -> mapToMemberDetail(
+                        p,
+                        subsByMember.getOrDefault(p.getId(), Collections.emptyList()),
+                        checkInCounts.getOrDefault(p.getId(), 0L),
+                        signedWaivers.contains(p.getId())
+                ))
+                .toList();
+    }
+
     private MemberDetailResponse mapToMemberDetail(MemberProfile profile) {
-        User user = profile.getUser();
-        Optional<MemberSubscription> sub = subscriptionRepository.findTopByMemberProfileIdOrderByEndDateDesc(profile.getId());
+        List<MemberSubscription> subs = subscriptionRepository.findByMemberProfileIdOrderByCreatedAtDesc(profile.getId());
         long checkIns = checkInRepository.countByMemberProfileId(profile.getId());
+        boolean waiverSigned = waiverSignatureRepository != null
+                && waiverSignatureRepository.existsByMemberProfileIdAndWaiverVersion(profile.getId(), WaiverSignature.CURRENT_VERSION);
+        return mapToMemberDetail(profile, subs, checkIns, waiverSigned);
+    }
+
+    private MemberDetailResponse mapToMemberDetail(MemberProfile profile, List<MemberSubscription> subs, long checkIns, boolean waiverSigned) {
+        User user = profile.getUser();
+        Optional<MemberSubscription> sub = subs.stream().max(Comparator.comparing(MemberSubscription::getEndDate));
 
         String status = "NO_PLAN";
         String planName = "None";
@@ -155,7 +344,11 @@ public class MemberService {
             endDate = s.getEndDate();
             LocalDate today = LocalDate.now();
 
-            if (today.isAfter(endDate)) {
+            if (s.getStatus() == SubscriptionStatus.FROZEN) {
+                status = "FROZEN";
+            } else if (s.getStatus() == SubscriptionStatus.CANCELLED) {
+                status = "CANCELLED";
+            } else if (today.isAfter(endDate)) {
                 status = "EXPIRED";
             } else {
                 daysRemaining = ChronoUnit.DAYS.between(today, endDate);
@@ -185,6 +378,7 @@ public class MemberService {
                 .currentPlanEndDate(endDate)
                 .daysRemaining(daysRemaining)
                 .totalCheckIns(checkIns)
+                .waiverSigned(waiverSigned)
                 .build();
     }
 }

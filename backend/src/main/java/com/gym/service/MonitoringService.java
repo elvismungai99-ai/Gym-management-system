@@ -9,8 +9,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
-import java.util.UUID;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -22,6 +23,7 @@ public class MonitoringService {
     private final WorkoutLogRepository workoutLogRepository;
     private final ExerciseRepository exerciseRepository;
     private final BodyMetricRepository bodyMetricRepository;
+    private final CheckInRepository checkInRepository;
 
     @Transactional
     public WorkoutLogResponse logWorkout(LogWorkoutRequest request) {
@@ -93,6 +95,71 @@ public class MonitoringService {
         return bodyMetricRepository.findByMemberProfileIdOrderByRecordedDateAsc(memberProfileId).stream()
                 .map(this::mapToBodyMetricResponse)
                 .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public WorkoutStatsResponse getWorkoutStats(UUID memberProfileId) {
+        List<WorkoutLog> logs = workoutLogRepository.findByMemberProfileIdOrderByLoggedDateDesc(memberProfileId);
+        long totalCheckIns = checkInRepository.countByMemberProfileId(memberProfileId);
+
+        Set<LocalDate> activeDates = logs.stream()
+                .map(WorkoutLog::getLoggedDate)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toCollection(TreeSet::new));
+
+        int currentStreak = 0;
+        LocalDate cursor = LocalDate.now();
+        if (!activeDates.contains(cursor) && activeDates.contains(cursor.minusDays(1))) {
+            cursor = cursor.minusDays(1);
+        }
+        while (activeDates.contains(cursor)) {
+            currentStreak++;
+            cursor = cursor.minusDays(1);
+        }
+
+        int longestStreak = 0;
+        int running = 0;
+        LocalDate prev = null;
+        for (LocalDate d : activeDates) {
+            if (prev != null && prev.plusDays(1).equals(d)) {
+                running++;
+            } else {
+                running = 1;
+            }
+            if (running > longestStreak) longestStreak = running;
+            prev = d;
+        }
+
+        BigDecimal totalVolume = BigDecimal.ZERO;
+        Map<String, PersonalRecordDto> prByExercise = new LinkedHashMap<>();
+
+        for (WorkoutLog wl : logs) {
+            for (WorkoutLogItem item : wl.getItems()) {
+                BigDecimal w = item.getActualWeightKg() != null ? item.getActualWeightKg() : BigDecimal.ZERO;
+                int reps = item.getCompletedReps() != null ? item.getCompletedReps() : 0;
+                totalVolume = totalVolume.add(w.multiply(BigDecimal.valueOf(reps)));
+
+                String exName = item.getExercise().getName();
+                PersonalRecordDto existing = prByExercise.get(exName);
+                if (w.compareTo(BigDecimal.ZERO) > 0 && (existing == null || w.compareTo(existing.getMaxWeightKg()) > 0)) {
+                    prByExercise.put(exName, PersonalRecordDto.builder()
+                            .exerciseName(exName)
+                            .maxWeightKg(w)
+                            .repsAtMax(reps)
+                            .achievedDate(wl.getLoggedDate())
+                            .build());
+                }
+            }
+        }
+
+        return WorkoutStatsResponse.builder()
+                .totalWorkouts(logs.size())
+                .currentStreakDays(currentStreak)
+                .longestStreakDays(longestStreak)
+                .totalVolumeKg(totalVolume)
+                .totalCheckIns(totalCheckIns)
+                .personalRecords(new ArrayList<>(prByExercise.values()))
+                .build();
     }
 
     private WorkoutLogResponse mapToWorkoutLogResponse(WorkoutLog log) {

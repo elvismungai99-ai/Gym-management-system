@@ -49,11 +49,24 @@ public class CheckInDTOs {
         private String memberName;
         private String phone;
         private LocalDateTime checkInTime;
+        private LocalDateTime checkOutTime;
         private String checkedInBy;
         private String notes;
         private boolean accessOverride;
         private String overrideReason;
         private String subscriptionStatus;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class QrCheckInRequest {
+        @jakarta.validation.constraints.NotBlank(message = "QR payload or member code is required")
+        private String qrPayload;
+        private String notes;
+        private Boolean override;
+        private String overrideReason;
     }
 
     @Getter
@@ -77,6 +90,7 @@ public class CheckInDTOs {
         private LocalDateTime lastCheckIn;
         /** Whether the member may enter without a manager override. */
         private boolean accessGranted;
+        private boolean waiverSigned;
     }
 
     @Getter

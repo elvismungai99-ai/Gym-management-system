@@ -150,6 +150,28 @@ export interface MemberDetailResponse {
   currentPlanEndDate?: string;
   daysRemaining: number;
   totalCheckIns: number;
+  waiverSigned?: boolean;
+}
+
+export interface WaiverStatus {
+  signed: boolean;
+  currentVersion: string;
+  signedFullName?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  medicalConditions?: string;
+  parqCleared: boolean;
+  signedAt?: string;
+}
+
+export interface QrPass {
+  memberCode: string;
+  fullName: string;
+  qrPayload: string;
+  expiresAtEpochSeconds: number;
+  subscriptionStatus: SubscriptionStatus;
+  planName: string;
+  waiverSigned: boolean;
 }
 
 export interface MemberSearchResponse {
@@ -168,6 +190,7 @@ export interface MemberSearchResponse {
   lastCheckIn?: string;
   /** True when the member may enter without a manager override. */
   accessGranted: boolean;
+  waiverSigned?: boolean;
 }
 
 export interface CheckInResponse {
@@ -177,6 +200,7 @@ export interface CheckInResponse {
   memberName: string;
   phone?: string;
   checkInTime: string;
+  checkOutTime?: string;
   checkedInBy: string;
   notes?: string;
   accessOverride?: boolean;
@@ -261,6 +285,118 @@ export interface DashboardStats {
   todayCheckIns: number;
   monthlyRevenue: number;
   expiringSoonCount: number;
+  currentFloorOccupancy?: number;
+  atRiskMembersCount?: number;
+}
+
+export interface WorkoutLogItem {
+  exerciseId: string;
+  exerciseName?: string;
+  setNumber: number;
+  completedReps: number;
+  actualWeightKg?: number;
+}
+
+export interface WorkoutLog {
+  id: string;
+  memberProfileId: string;
+  routineId?: string;
+  routineTitle: string;
+  loggedDate: string;
+  durationMinutes?: number;
+  notes?: string;
+  items: WorkoutLogItem[];
+}
+
+export interface PersonalRecord {
+  exerciseName: string;
+  maxWeightKg: number;
+  repsAtMax: number;
+  achievedDate: string;
+}
+
+export interface WorkoutStats {
+  totalWorkouts: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  totalVolumeKg: number;
+  totalCheckIns: number;
+  personalRecords: PersonalRecord[];
+}
+
+export interface MonthlyRevenuePoint {
+  month: string;
+  membershipRevenue: number;
+  totalRevenue: number;
+}
+
+export interface PeakHourPoint {
+  hour: number;
+  label: string;
+  checkIns: number;
+}
+
+export interface PlanBreakdownPoint {
+  planName: string;
+  activeCount: number;
+}
+
+export interface AtRiskMember {
+  memberProfileId: string;
+  memberCode: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  planName: string;
+  planEndDate: string;
+  lastCheckIn?: string;
+  daysInactive: number;
+}
+
+export interface DashboardAnalytics {
+  currentFloorOccupancy: number;
+  atRiskMembersCount: number;
+  revenueTrend: MonthlyRevenuePoint[];
+  peakHours: PeakHourPoint[];
+  planBreakdown: PlanBreakdownPoint[];
+  atRiskMembers: AtRiskMember[];
+}
+
+export type PtPackageStatus = 'ACTIVE' | 'EXHAUSTED' | 'EXPIRED' | 'CANCELLED';
+export type PtSessionStatus = 'SCHEDULED' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
+
+export interface PtPackage {
+  id: string;
+  memberProfileId: string;
+  memberName: string;
+  memberCode: string;
+  trainerId: string;
+  trainerName: string;
+  packageName: string;
+  totalSessions: number;
+  remainingSessions: number;
+  pricePaid: number;
+  currency: string;
+  paymentMethod: PaymentMethod;
+  status: PtPackageStatus;
+  expiresAt?: string;
+  createdAt: string;
+}
+
+export interface PtSession {
+  id: string;
+  ptPackageId: string;
+  packageName: string;
+  memberProfileId: string;
+  memberName: string;
+  memberCode: string;
+  trainerId: string;
+  trainerName: string;
+  scheduledAt: string;
+  durationMinutes: number;
+  status: PtSessionStatus;
+  notes?: string;
+  completedAt?: string;
 }
 
 export interface SubscriptionResponse {
@@ -439,6 +575,7 @@ export interface ClassSchedule {
   endTime: string;
   capacity: number;
   confirmedCount: number;
+  attendedCount?: number;
   availableSpots: number;
   waitlistCount: number;
   status: ClassStatus;
@@ -477,6 +614,7 @@ export interface ClassAttendee {
   phone?: string;
   bookedAt: string;
   waitlistPosition?: number;
+  status?: BookingStatus;
 }
 
 export interface ClassRoster {

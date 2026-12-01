@@ -66,6 +66,7 @@ export const ClassSchedulePage: React.FC = () => {
   const [schedStartTime, setSchedStartTime] = useState('');
   const [schedDuration, setSchedDuration] = useState(60);
   const [schedCapacity, setSchedCapacity] = useState(20);
+  const [schedRepeatWeeks, setSchedRepeatWeeks] = useState(1);
   const [schedulingClass, setSchedulingClass] = useState(false);
 
   const loadData = async () => {
@@ -183,14 +184,42 @@ export const ClassSchedulePage: React.FC = () => {
         startTime: start.toISOString().slice(0, 19),
         endTime: end.toISOString().slice(0, 19),
         capacity: Number(schedCapacity),
+        repeatWeeks: Number(schedRepeatWeeks),
       });
-      toast.success('Class session scheduled successfully!');
+      toast.success(
+        schedRepeatWeeks > 1
+          ? `Scheduled ${schedRepeatWeeks} weekly class sessions!`
+          : 'Class session scheduled successfully!'
+      );
       setShowScheduleModal(false);
+      setSchedRepeatWeeks(1);
       await loadData();
     } catch (err: any) {
       toast.error('Scheduling failed', err.response?.data?.message || 'Failed to schedule class session');
     } finally {
       setSchedulingClass(false);
+    }
+  };
+
+  const handleCancelSchedule = async (scheduleId: string, className: string) => {
+    try {
+      await classApi.cancelSchedule(scheduleId);
+      toast.success('Session cancelled', `${className} has been cancelled and booked members notified.`);
+      await loadData();
+    } catch (err: any) {
+      toast.error('Failed to cancel session', err.response?.data?.message || 'Unable to cancel session');
+    }
+  };
+
+  const handleToggleAttendance = async (bookingId: string, currentlyAttended: boolean) => {
+    try {
+      await classApi.markAttendance(bookingId, !currentlyAttended);
+      if (rosterScheduleId) {
+        setRosterData(await classApi.getScheduleRoster(rosterScheduleId));
+      }
+      await loadData();
+    } catch (err: any) {
+      toast.error('Attendance update failed', err.response?.data?.message || 'Failed to mark attendance');
     }
   };
 
@@ -403,13 +432,21 @@ export const ClassSchedulePage: React.FC = () => {
                       {/* Footer actions */}
                       <div className="pt-4 mt-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
                         {canManage && (
-                          <button
-                            onClick={() => openRoster(sched.id)}
-                            className="text-xs text-slate-300 hover:text-white font-medium flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/70 hover:bg-slate-800 border border-slate-700/60 transition"
-                          >
-                            <Users className="w-3.5 h-3.5 text-blue-400" />
-                            View Roster
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => openRoster(sched.id)}
+                              className="text-xs text-slate-300 hover:text-white font-medium flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800/70 hover:bg-slate-800 border border-slate-700/60 transition"
+                            >
+                              <Users className="w-3.5 h-3.5 text-blue-400" />
+                              View Roster
+                            </button>
+                            <button
+                              onClick={() => handleCancelSchedule(sched.id, sched.className)}
+                              className="text-xs text-rose-400 hover:text-rose-300 font-medium px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/20 transition"
+                            >
+                              Cancel
+                            </button>
+                          </div>
                         )}
 
                         {isMember && (
@@ -585,20 +622,31 @@ export const ClassSchedulePage: React.FC = () => {
                   <p className="text-xs text-slate-500 py-3 text-center">No confirmed bookings yet</p>
                 ) : (
                   <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-                    {rosterData.confirmedAttendees.map((a) => (
-                      <div
-                        key={a.bookingId}
-                        className="flex items-center justify-between p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-xs"
-                      >
-                        <div>
-                          <p className="font-semibold text-white">{a.memberName}</p>
-                          <p className="text-slate-400 text-[11px]">{a.memberCode} • {a.phone || 'No phone'}</p>
+                    {rosterData.confirmedAttendees.map((a) => {
+                      const attended = a.status === 'ATTENDED';
+                      return (
+                        <div
+                          key={a.bookingId}
+                          className="flex items-center justify-between p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-xs"
+                        >
+                          <div>
+                            <p className="font-semibold text-white">{a.memberName}</p>
+                            <p className="text-slate-400 text-[11px]">{a.memberCode} • {a.phone || 'No phone'}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleAttendance(a.bookingId, attended)}
+                            className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold border transition ${
+                              attended
+                                ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30 hover:bg-cyan-500/25'
+                                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
+                            }`}
+                          >
+                            {attended ? 'Attended ✓' : 'Mark Attended'}
+                          </button>
                         </div>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                          Confirmed
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -810,9 +858,9 @@ export const ClassSchedulePage: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Duration (minutes)</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Duration (min)</label>
                 <input
                   type="number"
                   min={15}
@@ -830,6 +878,17 @@ export const ClassSchedulePage: React.FC = () => {
                   required
                   value={schedCapacity}
                   onChange={(e) => setSchedCapacity(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Repeat Weeks</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={schedRepeatWeeks}
+                  onChange={(e) => setSchedRepeatWeeks(Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm focus:border-blue-500"
                 />
               </div>

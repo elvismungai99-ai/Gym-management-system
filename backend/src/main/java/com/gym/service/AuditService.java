@@ -1,14 +1,14 @@
 package com.gym.service;
 
+import com.gym.config.ClientIpResolver;
 import com.gym.dto.AuditDTOs.AuditLogResponse;
 import com.gym.dto.PagedResponse;
 import com.gym.entity.AuditLog;
 import com.gym.entity.User;
 import com.gym.repository.AuditLogRepository;
 import com.gym.repository.UserRepository;
-import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -27,11 +27,22 @@ import java.util.stream.Collectors;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class AuditService {
 
     private final AuditLogRepository auditLogRepository;
     private final UserRepository userRepository;
+    private final ClientIpResolver clientIpResolver;
+
+    public AuditService(AuditLogRepository auditLogRepository, UserRepository userRepository) {
+        this(auditLogRepository, userRepository, new ClientIpResolver(""));
+    }
+
+    @Autowired
+    public AuditService(AuditLogRepository auditLogRepository, UserRepository userRepository, ClientIpResolver clientIpResolver) {
+        this.auditLogRepository = auditLogRepository;
+        this.userRepository = userRepository;
+        this.clientIpResolver = clientIpResolver != null ? clientIpResolver : new ClientIpResolver("");
+    }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void log(String action, String entityType, String entityId, String details) {
@@ -124,12 +135,7 @@ public class AuditService {
         try {
             ServletRequestAttributes attributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
             if (attributes != null) {
-                HttpServletRequest request = attributes.getRequest();
-                String xForwardedFor = request.getHeader("X-Forwarded-For");
-                if (xForwardedFor != null && !xForwardedFor.isBlank()) {
-                    return xForwardedFor.split(",")[0].trim();
-                }
-                return request.getRemoteAddr();
+                return clientIpResolver.resolve(attributes.getRequest());
             }
         } catch (Exception ignored) {
         }

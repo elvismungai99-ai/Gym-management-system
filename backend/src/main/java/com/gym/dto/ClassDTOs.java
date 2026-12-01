@@ -72,6 +72,27 @@ public class ClassDTOs {
 
         @Min(value = 1, message = "Capacity must be at least 1")
         private int capacity;
+
+        /** Optional number of weekly occurrences to generate (1 = single session, up to 12). */
+        @Builder.Default
+        private int repeatWeeks = 1;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class UpdateGymClassRequest {
+        @NotBlank(message = "Class name is required")
+        private String name;
+        private String description;
+        @NotBlank(message = "Category is required")
+        private String category;
+        @Min(value = 1, message = "Default capacity must be at least 1")
+        private int defaultCapacity;
+        @Min(value = 15, message = "Default duration must be at least 15 minutes")
+        private int defaultDurationMinutes;
+        private boolean active;
     }
 
     @Data
@@ -90,6 +111,7 @@ public class ClassDTOs {
         private LocalDateTime endTime;
         private int capacity;
         private long confirmedCount;
+        private long attendedCount;
         private long availableSpots;
         private long waitlistCount;
         private ClassStatus status;
@@ -140,6 +162,7 @@ public class ClassDTOs {
         private String phone;
         private LocalDateTime bookedAt;
         private Integer waitlistPosition;
+        private BookingStatus status;
     }
 
     @Data
@@ -158,3 +181,4 @@ public class ClassDTOs {
         private List<AttendeeDTO> waitlistAttendees;
     }
 }
+

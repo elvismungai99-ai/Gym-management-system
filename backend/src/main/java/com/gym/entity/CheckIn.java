@@ -41,4 +41,7 @@ public class CheckIn {
 
     @Column(name = "override_reason")
     private String overrideReason;
+
+    @Column(name = "check_out_time")
+    private LocalDateTime checkOutTime;
 }

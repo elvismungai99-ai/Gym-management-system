@@ -35,4 +35,7 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     @Query("SELECT SUM(p.amount) FROM Payment p WHERE p.paymentDate >= :since")
     BigDecimal sumRevenueSince(@Param("since") LocalDateTime since);
+
+    @Query("SELECT p.paymentDate, p.amount FROM Payment p WHERE p.paymentDate >= :since ORDER BY p.paymentDate ASC")
+    List<Object[]> findAmountsSince(@Param("since") LocalDateTime since);
 }

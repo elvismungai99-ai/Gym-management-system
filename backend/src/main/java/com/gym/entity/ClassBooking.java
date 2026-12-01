@@ -42,3 +42,4 @@ public class ClassBooking {
 
     private LocalDateTime cancelledAt;
 }
+

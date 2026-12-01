@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { authApi, getErrorMessage } from '../api/client';
+import { PasswordInput } from '../components/ui/PasswordInput';
 import { Dumbbell, KeyRound, ArrowRight, CheckCircle2 } from 'lucide-react';
 
 export const ResetPasswordPage: React.FC = () => {
@@ -101,8 +102,7 @@ export const ResetPasswordPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                     New Password
                   </label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -115,8 +115,7 @@ export const ResetPasswordPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                     Confirm New Password
                   </label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     required

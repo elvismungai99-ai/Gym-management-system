@@ -31,6 +31,7 @@ import {
   Square,
   LogOut,
   TrendingUp,
+  QrCode,
 } from 'lucide-react';
 
 /** Cash at the desk; M-Pesa PIN prompt to the member's phone; or an M-Pesa code they already paid. */
@@ -70,6 +71,8 @@ export const FrontDeskCheckInPage: React.FC = () => {
   const [todayCheckIns, setTodayCheckIns] = useState<CheckInResponse[]>([]);
   const [checkingInId, setCheckingInId] = useState<string | null>(null);
   const [recentlyAdmittedId, setRecentlyAdmittedId] = useState<string | null>(null);
+  const [qrInput, setQrInput] = useState('');
+  const [isQrSubmitting, setIsQrSubmitting] = useState(false);
 
   // View mode: Quick Search vs Daily Attendance Register (Trainers & Members)
   const [activeTab, setActiveTab] = useState<'search' | 'register'>('search');
@@ -307,7 +310,34 @@ export const FrontDeskCheckInPage: React.FC = () => {
     }
   };
 
+  const handleQrCheckIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qrInput.trim() || isQrSubmitting) return;
+    setIsQrSubmitting(true);
+    try {
+      const res = await checkInApi.checkInByQr(qrInput.trim());
+      setQrInput('');
+      admitted(res);
+    } catch (err) {
+      const apiErr = parseApiError(err, 'QR check-in failed.');
+      toast.error('QR check-in failed', apiErr.message);
+    } finally {
+      setIsQrSubmitting(false);
+    }
+  };
+
+  const handleCheckOut = async (checkInId: string, memberName: string) => {
+    try {
+      await checkInApi.checkOut(checkInId);
+      toast.success('Checked out', `${memberName} checked out from the floor.`);
+      refreshAfterChange();
+    } catch (err) {
+      toast.error('Check-out failed', getErrorMessage(err));
+    }
+  };
+
   const overrideCount = todayCheckIns.filter((c) => c.accessOverride).length;
+  const activeOnFloorCount = todayCheckIns.filter((c) => !c.checkOutTime).length;
 
   return (
     <div className="space-y-6 lg:space-y-8">
@@ -354,6 +384,13 @@ export const FrontDeskCheckInPage: React.FC = () => {
             <div>
               <p className="text-xs text-slate-400 font-medium">Today's visits</p>
               <p className="text-lg font-bold text-white leading-tight tabular-nums">{todayCheckIns.length}</p>
+            </div>
+          </div>
+          <div className="flex items-center space-x-3 bg-emerald-500/5 border border-emerald-500/20 px-4 py-2.5 rounded-2xl">
+            <UserCheck className="w-5 h-5 text-emerald-400" aria-hidden />
+            <div>
+              <p className="text-xs text-emerald-300/80 font-medium">On floor now</p>
+              <p className="text-lg font-bold text-emerald-400 leading-tight tabular-nums">{activeOnFloorCount}</p>
             </div>
           </div>
           {overrideCount > 0 && (
@@ -673,6 +710,28 @@ export const FrontDeskCheckInPage: React.FC = () => {
         <p className="hidden sm:block text-[11px] text-slate-500 mt-2 px-1">
           Press <kbd className="font-mono">Enter</kbd> to check in when there is a single match · <kbd className="font-mono">Esc</kbd> clears
         </p>
+
+        {canTickMembers && (
+          <form onSubmit={handleQrCheckIn} className="mt-3 pt-3 border-t border-slate-800/80 flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <QrCode className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-cyan-400" aria-hidden />
+              <input
+                type="text"
+                value={qrInput}
+                onChange={(e) => setQrInput(e.target.value)}
+                placeholder="Scan or paste QR pass token (APEXGYM:...) or member code…"
+                className="w-full pl-10 pr-3 py-2.5 bg-slate-900/90 border border-slate-700/70 rounded-xl text-white placeholder-slate-500 text-xs font-mono focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={!qrInput.trim() || isQrSubmitting}
+              className="px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold disabled:opacity-50"
+            >
+              {isQrSubmitting ? 'Verifying…' : 'Verify QR Pass'}
+            </button>
+          </form>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
@@ -721,6 +780,15 @@ export const FrontDeskCheckInPage: React.FC = () => {
                         <p className="text-xs text-slate-400 mt-0.5 truncate">{member.phone || member.email}</p>
                         <div className="flex flex-wrap items-center gap-2 mt-2">
                           <StatusBadge status={member.subscriptionStatus} />
+                          {member.waiverSigned ? (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold">
+                              Waiver Signed
+                            </span>
+                          ) : (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/20 font-semibold">
+                              Waiver Pending
+                            </span>
+                          )}
                           <span className="text-xs text-slate-400">
                             {member.planName}
                             {member.planEndDate && member.accessGranted && ` · ${member.daysRemaining} days left`}
@@ -804,8 +872,18 @@ export const FrontDeskCheckInPage: React.FC = () => {
                   <div className="text-right flex-shrink-0">
                     <p className="font-semibold text-emerald-400 tabular-nums">
                       {formatTime(ci.checkInTime)}
+                      {ci.checkOutTime && <span className="text-slate-400"> → {formatTime(ci.checkOutTime)}</span>}
                     </p>
                     <p className="text-slate-400 text-[10px] mt-0.5">by {ci.checkedInBy}</p>
+                    {canTickMembers && !ci.checkOutTime && (
+                      <button
+                        type="button"
+                        onClick={() => handleCheckOut(ci.id, ci.memberName)}
+                        className="mt-1 text-[10px] font-semibold text-cyan-400 hover:underline"
+                      >
+                        Check out
+                      </button>
+                    )}
                   </div>
                 </div>
               ))

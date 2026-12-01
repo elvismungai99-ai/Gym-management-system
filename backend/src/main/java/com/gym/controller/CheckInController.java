@@ -36,6 +36,28 @@ public class CheckInController {
         return ResponseEntity.ok(checkInService.processCheckIn(request, staffEmail));
     }
 
+    @PostMapping("/qr")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TRAINER')")
+    public ResponseEntity<CheckInResponse> checkInByQr(@Valid @RequestBody QrCheckInRequest request,
+                                                       @AuthenticationPrincipal UserDetails userDetails) {
+        String staffEmail = userDetails != null ? userDetails.getUsername() : null;
+        return ResponseEntity.ok(checkInService.checkInByQr(request, staffEmail));
+    }
+
+    @PostMapping("/{id}/checkout")
+    @PreAuthorize("hasAnyRole('ADMIN', 'TRAINER')")
+    public ResponseEntity<CheckInResponse> checkOut(@PathVariable UUID id,
+                                                    @AuthenticationPrincipal UserDetails userDetails) {
+        String staffEmail = userDetails != null ? userDetails.getUsername() : null;
+        return ResponseEntity.ok(checkInService.checkOut(id, staffEmail));
+    }
+
+    @GetMapping("/active")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
+    public ResponseEntity<List<CheckInResponse>> getActiveOnFloor() {
+        return ResponseEntity.ok(checkInService.getActiveOnFloor());
+    }
+
     @GetMapping("/today")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
     public ResponseEntity<List<CheckInResponse>> getTodayCheckIns() {

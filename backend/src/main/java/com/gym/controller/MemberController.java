@@ -7,6 +7,8 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -51,5 +53,33 @@ public class MemberController {
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
     public ResponseEntity<MemberDetailResponse> assignTrainer(@PathVariable UUID id, @RequestParam UUID trainerId) {
         return ResponseEntity.ok(memberService.assignTrainer(id, trainerId));
+    }
+
+    @GetMapping("/my/qr-pass")
+    @PreAuthorize("hasRole('MEMBER')")
+    public ResponseEntity<QrPassResponse> getMyQrPass(@AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(memberService.getMyQrPass(userDetails.getUsername()));
+    }
+
+    @GetMapping("/my/waiver")
+    @PreAuthorize("hasRole('MEMBER')")
+    public ResponseEntity<WaiverStatusResponse> getMyWaiverStatus(@AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(memberService.getMyWaiverStatus(userDetails.getUsername()));
+    }
+
+    @PostMapping("/my/waiver")
+    @PreAuthorize("hasRole('MEMBER')")
+    public ResponseEntity<WaiverStatusResponse> signMyWaiver(
+            @Valid @RequestBody SignWaiverRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(memberService.signMyWaiver(userDetails.getUsername(), request));
+    }
+
+    @PatchMapping("/my/profile")
+    @PreAuthorize("hasRole('MEMBER')")
+    public ResponseEntity<MemberDetailResponse> updateMyProfile(
+            @Valid @RequestBody UpdateMyProfileRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+        return ResponseEntity.ok(memberService.updateMyProfile(userDetails.getUsername(), request));
     }
 }

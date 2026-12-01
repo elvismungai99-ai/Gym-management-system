@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { homePathFor, LogoutReason, useAuth } from '../context/AuthContext';
 import { Role } from '../types';
 import { authApi, getErrorMessage } from '../api/client';
+import { PasswordInput } from '../components/ui/PasswordInput';
 import { Dumbbell, ArrowRight, UserPlus, LogIn, Sparkles, KeyRound, CheckCircle, ShieldAlert } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
@@ -368,8 +369,7 @@ export const LoginPage: React.FC = () => {
                     <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                       Master Password
                     </label>
-                    <input
-                      type="password"
+                    <PasswordInput
                       value={regPassword}
                       autoComplete="new-password"
                       onChange={(e) => setRegPassword(e.target.value)}
@@ -382,8 +382,7 @@ export const LoginPage: React.FC = () => {
                     <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                       Confirm Password
                     </label>
-                    <input
-                      type="password"
+                    <PasswordInput
                       value={confirmPassword}
                       autoComplete="new-password"
                       onChange={(e) => setConfirmPassword(e.target.value)}
@@ -441,8 +440,7 @@ export const LoginPage: React.FC = () => {
                     Forgot Password?
                   </button>
                 </div>
-                <input
-                  type="password"
+                <PasswordInput
                   value={loginPassword}
                   autoComplete="current-password"
                   onChange={(e) => setLoginPassword(e.target.value)}
@@ -649,8 +647,7 @@ export const LoginPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                     Password
                   </label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     value={regPassword}
                     autoComplete="new-password"
                     onChange={(e) => setRegPassword(e.target.value)}
@@ -663,8 +660,7 @@ export const LoginPage: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
                     Confirm Password
                   </label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     value={confirmPassword}
                     autoComplete="new-password"
                     onChange={(e) => setConfirmPassword(e.target.value)}

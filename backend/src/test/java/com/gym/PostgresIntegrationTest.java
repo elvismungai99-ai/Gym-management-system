@@ -122,7 +122,7 @@ class PostgresIntegrationTest {
 
         Integer migrationCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success = TRUE", Integer.class);
-        assertEquals(8, migrationCount, "All 8 Flyway migrations (V1..V8) must succeed on PostgreSQL");
+        assertEquals(9, migrationCount, "All 9 Flyway migrations (V1..V9) must succeed on PostgreSQL");
 
         // Verify PostgreSQL native sequence via InvoiceNumberGenerator
         String inv1 = invoiceNumberGenerator.next();
@@ -742,6 +742,68 @@ class PostgresIntegrationTest {
                 "SELECT id FROM member_subscriptions WHERE member_profile_id = ? AND status = 'ACTIVE'",
                 UUID.class, kamauProfileId);
         assertEquals(1, kamauSubs.size(), "Exactly one active subscription created for Kamau after callback + retry");
+    }
+
+    @Test
+    @Order(7)
+    @DisplayName("V9 search-member, PT packages, dashboard analytics, waiver signing, and QR pass check-in/out on PostgreSQL")
+    void v9SearchMemberPtPackagesAnalyticsWaiverAndQrPass() throws Exception {
+        // 1. Member search (empty query & partial name query)
+        mockMvc.perform(get("/api/v1/check-ins/search-member").param("query", "")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        mockMvc.perform(get("/api/v1/check-ins/search-member").param("query", "Wanj")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].waiverSigned").value(false));
+
+        // 2. PT packages listing & dashboard analytics
+        mockMvc.perform(get("/api/v1/pt/packages").param("page", "0").param("size", "20")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray());
+
+        mockMvc.perform(get("/api/v1/dashboard/analytics")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.revenueTrend").isArray())
+                .andExpect(jsonPath("$.peakHours").isArray());
+
+        // 3. Waiver signing & QR pass generation + QR check-in + floor check-out
+        mockMvc.perform(post("/api/v1/members/my/waiver")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + kamauToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"signedFullName\":\"Kamau Mwangi\",\"parqCleared\":true,\"acceptedTerms\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.signed").value(true));
+
+        MvcResult qrRes = mockMvc.perform(get("/api/v1/members/my/qr-pass")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + kamauToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.waiverSigned").value(true))
+                .andReturn();
+        String qrPayload = objectMapper.readTree(qrRes.getResponse().getContentAsString()).path("qrPayload").asText();
+
+        // Backdate Kamau's @Order(5) override check-in so the 10-minute duplicate guard allows QR check-in
+        jdbcTemplate.update("UPDATE check_ins SET check_in_time = ? WHERE member_profile_id = ?",
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(15)), kamauProfileId);
+
+        MvcResult qrCheckIn = mockMvc.perform(post("/api/v1/check-ins/qr")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("qrPayload", qrPayload))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.subscriptionStatus").value("ACTIVE"))
+                .andReturn();
+        String checkInId = objectMapper.readTree(qrCheckIn.getResponse().getContentAsString()).path("id").asText();
+
+        mockMvc.perform(post("/api/v1/check-ins/" + checkInId + "/checkout")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.checkOutTime").isNotEmpty());
     }
 
     private String loginAndGetAccessToken(String email, String password) throws Exception {

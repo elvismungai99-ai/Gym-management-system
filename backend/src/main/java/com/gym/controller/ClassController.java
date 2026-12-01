@@ -34,6 +34,14 @@ public class ClassController {
         return ResponseEntity.status(HttpStatus.CREATED).body(classService.createClass(request));
     }
 
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN')")
+    public ResponseEntity<GymClassResponse> updateClass(
+            @PathVariable UUID id,
+            @Valid @RequestBody UpdateGymClassRequest request) {
+        return ResponseEntity.ok(classService.updateClass(id, request));
+    }
+
     @GetMapping("/schedules")
     @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER', 'MEMBER')")
     public ResponseEntity<List<ClassScheduleResponse>> getUpcomingSchedules(
@@ -75,4 +83,21 @@ public class ClassController {
     public ResponseEntity<ClassRosterResponse> getScheduleRoster(@PathVariable UUID id) {
         return ResponseEntity.ok(classService.getScheduleRoster(id));
     }
+
+    @PostMapping("/schedules/{id}/cancel")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
+    public ResponseEntity<Void> cancelSchedule(@PathVariable UUID id, Authentication authentication) {
+        classService.cancelSchedule(id, authentication.getName());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/bookings/{id}/attendance")
+    @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'ADMIN', 'TRAINER')")
+    public ResponseEntity<AttendeeDTO> markAttendance(
+            @PathVariable UUID id,
+            @RequestParam(defaultValue = "true") boolean attended,
+            Authentication authentication) {
+        return ResponseEntity.ok(classService.markBookingAttendance(id, attended, authentication.getName()));
+    }
 }
+

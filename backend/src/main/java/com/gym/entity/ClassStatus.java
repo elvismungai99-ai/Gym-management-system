@@ -6,3 +6,4 @@ public enum ClassStatus {
     COMPLETED,
     CANCELLED
 }
+

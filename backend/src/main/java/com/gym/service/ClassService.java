@@ -7,11 +7,14 @@ import com.gym.exception.ResourceNotFoundException;
 import com.gym.repository.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 @Service
@@ -19,12 +22,20 @@ import java.util.*;
 @Slf4j
 public class ClassService {
 
+    private static final DateTimeFormatter CLASS_TIME_FMT = DateTimeFormatter.ofPattern("EEE MMM dd, HH:mm");
+
     private final GymClassRepository gymClassRepository;
     private final ClassScheduleRepository classScheduleRepository;
     private final ClassBookingRepository classBookingRepository;
     private final MemberProfileRepository memberProfileRepository;
     private final MemberSubscriptionRepository memberSubscriptionRepository;
     private final UserRepository userRepository;
+
+    @Autowired(required = false)
+    private EmailService emailService;
+
+    @Autowired(required = false)
+    private AuditService auditService;
 
     @Transactional
     public GymClassResponse createClass(CreateGymClassRequest request) {
@@ -51,6 +62,20 @@ public class ClassService {
     }
 
     @Transactional
+    public GymClassResponse updateClass(UUID classId, UpdateGymClassRequest request) {
+        GymClass gymClass = gymClassRepository.findById(classId)
+                .orElseThrow(() -> new ResourceNotFoundException("Class not found: " + classId));
+        gymClass.setName(request.getName().trim());
+        gymClass.setDescription(request.getDescription());
+        gymClass.setCategory(request.getCategory().trim());
+        gymClass.setDefaultCapacity(request.getDefaultCapacity() > 0 ? request.getDefaultCapacity() : 20);
+        gymClass.setDefaultDurationMinutes(request.getDefaultDurationMinutes() > 0 ? request.getDefaultDurationMinutes() : 60);
+        gymClass.setActive(request.isActive());
+        GymClass saved = gymClassRepository.save(gymClass);
+        return toGymClassResponse(saved);
+    }
+
+    @Transactional
     public ClassScheduleResponse createSchedule(CreateScheduleRequest request) {
         if (request.getStartTime().isAfter(request.getEndTime()) || request.getStartTime().isEqual(request.getEndTime())) {
             throw new BusinessRuleException("INVALID_SCHEDULE_TIME", "Class start time must be before end time.");
@@ -68,31 +93,41 @@ public class ClassService {
 
         int capacity = request.getCapacity() > 0 ? request.getCapacity() : gymClass.getDefaultCapacity();
         String room = (request.getRoom() != null && !request.getRoom().isBlank()) ? request.getRoom().trim() : "Main Studio";
+        int weeks = Math.max(1, Math.min(12, request.getRepeatWeeks()));
 
-        ClassSchedule schedule = ClassSchedule.builder()
-                .gymClass(gymClass)
-                .trainer(trainer)
-                .room(room)
-                .startTime(request.getStartTime())
-                .endTime(request.getEndTime())
-                .capacity(capacity)
-                .status(ClassStatus.SCHEDULED)
-                .build();
+        ClassSchedule firstSaved = null;
+        for (int w = 0; w < weeks; w++) {
+            ClassSchedule schedule = ClassSchedule.builder()
+                    .gymClass(gymClass)
+                    .trainer(trainer)
+                    .room(room)
+                    .startTime(request.getStartTime().plusWeeks(w))
+                    .endTime(request.getEndTime().plusWeeks(w))
+                    .capacity(capacity)
+                    .status(ClassStatus.SCHEDULED)
+                    .build();
+            ClassSchedule saved = classScheduleRepository.save(schedule);
+            if (firstSaved == null) {
+                firstSaved = saved;
+            }
+        }
 
-        ClassSchedule saved = classScheduleRepository.save(schedule);
-        log.info("Created class schedule for {} with trainer {} from {} to {}",
-                gymClass.getName(), trainer.getFirstName() + " " + trainer.getLastName(),
-                saved.getStartTime(), saved.getEndTime());
+        log.info("Created {} class schedule(s) for {} with trainer {} starting {}",
+                weeks, gymClass.getName(), trainer.getFirstName() + " " + trainer.getLastName(),
+                firstSaved.getStartTime());
 
-        return toScheduleResponse(saved, null);
+        return toScheduleResponse(firstSaved, null, 0L, 0L, 0L, null);
     }
 
     @Transactional(readOnly = true)
     public List<ClassScheduleResponse> getUpcomingSchedules(LocalDateTime from, LocalDateTime to, String currentUserEmail) {
         LocalDateTime queryFrom = from != null ? from : LocalDateTime.now();
-        LocalDateTime queryTo = to != null ? to : queryFrom.plusDays(14);
+        LocalDateTime queryTo = to != null ? to : queryFrom.plusDays(30);
 
         List<ClassSchedule> schedules = classScheduleRepository.findUpcomingSchedules(queryFrom, queryTo, ClassStatus.CANCELLED);
+        if (schedules.isEmpty()) {
+            return List.of();
+        }
 
         UUID currentMemberProfileId = null;
         if (currentUserEmail != null && !currentUserEmail.isBlank()) {
@@ -105,9 +140,34 @@ public class ClassService {
             }
         }
 
+        List<UUID> scheduleIds = schedules.stream().map(ClassSchedule::getId).toList();
+
+        // Batch-load booking counts in 1 query instead of 2N queries
+        Map<UUID, Map<BookingStatus, Long>> countMap = new HashMap<>();
+        for (Object[] row : classBookingRepository.countByScheduleIdsGroupedByStatus(scheduleIds)) {
+            UUID schedId = (UUID) row[0];
+            BookingStatus status = (BookingStatus) row[1];
+            Long count = (Long) row[2];
+            countMap.computeIfAbsent(schedId, k -> new EnumMap<>(BookingStatus.class)).put(status, count);
+        }
+
+        // Batch-load current member's bookings in 1 query instead of N queries
+        Map<UUID, ClassBooking> memberBookings = new HashMap<>();
+        if (currentMemberProfileId != null) {
+            for (ClassBooking b : classBookingRepository.findByScheduleIdsAndMemberProfileId(scheduleIds, currentMemberProfileId)) {
+                memberBookings.put(b.getSchedule().getId(), b);
+            }
+        }
+
         final UUID memberProfileId = currentMemberProfileId;
         return schedules.stream()
-                .map(s -> toScheduleResponse(s, memberProfileId))
+                .map(s -> {
+                    Map<BookingStatus, Long> counts = countMap.getOrDefault(s.getId(), Collections.emptyMap());
+                    long confirmed = counts.getOrDefault(BookingStatus.CONFIRMED, 0L);
+                    long attended = counts.getOrDefault(BookingStatus.ATTENDED, 0L);
+                    long waitlist = counts.getOrDefault(BookingStatus.WAITLISTED, 0L);
+                    return toScheduleResponse(s, memberBookings.get(s.getId()), confirmed, attended, waitlist, memberProfileId);
+                })
                 .toList();
     }
 
@@ -146,7 +206,8 @@ public class ClassService {
             }
         }
 
-        long confirmedCount = classBookingRepository.countByScheduleIdAndStatus(scheduleId, BookingStatus.CONFIRMED);
+        long confirmedCount = classBookingRepository.countByScheduleIdAndStatus(scheduleId, BookingStatus.CONFIRMED)
+                + classBookingRepository.countByScheduleIdAndStatus(scheduleId, BookingStatus.ATTENDED);
         boolean hasSpot = confirmedCount < schedule.getCapacity();
 
         ClassBooking booking;
@@ -232,6 +293,17 @@ public class ClassService {
                 log.info("Promoted member {} from waitlist #1 to CONFIRMED for schedule {}",
                         promoted.getMemberProfile().getMemberCode(), scheduleId);
 
+                if (emailService != null && promoted.getMemberProfile().getUser() != null) {
+                    ClassSchedule sched = promoted.getSchedule();
+                    emailService.sendWaitlistPromotedEmail(
+                            promoted.getMemberProfile().getUser().getEmail(),
+                            promoted.getMemberProfile().getUser().getFullName(),
+                            sched.getGymClass().getName(),
+                            sched.getStartTime().format(CLASS_TIME_FMT),
+                            sched.getRoom()
+                    );
+                }
+
                 // Shift remaining waitlist down by 1
                 List<ClassBooking> remaining = classBookingRepository.findWaitlistedAfterPosition(scheduleId, 1);
                 for (ClassBooking b : remaining) {
@@ -263,12 +335,77 @@ public class ClassService {
                 .toList();
     }
 
+    @Transactional
+    public void cancelSchedule(UUID scheduleId, String currentUserEmail) {
+        User actor = userRepository.findByEmail(currentUserEmail)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + currentUserEmail));
+        ClassSchedule schedule = classScheduleRepository.findById(scheduleId)
+                .orElseThrow(() -> new ResourceNotFoundException("Schedule not found: " + scheduleId));
+
+        boolean isAdmin = actor.getRole() == Role.ROLE_SUPER_ADMIN || actor.getRole() == Role.ROLE_ADMIN;
+        boolean isAssignedTrainer = actor.getRole() == Role.ROLE_TRAINER && schedule.getTrainer().getId().equals(actor.getId());
+        if (!isAdmin && !isAssignedTrainer) {
+            throw new AccessDeniedException("Only admins or the assigned trainer can cancel this session.");
+        }
+
+        if (schedule.getStatus() == ClassStatus.CANCELLED) {
+            return;
+        }
+        schedule.setStatus(ClassStatus.CANCELLED);
+        classScheduleRepository.save(schedule);
+
+        List<ClassBooking> affected = classBookingRepository.findByScheduleIdAndStatusIn(
+                scheduleId, List.of(BookingStatus.CONFIRMED, BookingStatus.WAITLISTED));
+        String formattedTime = schedule.getStartTime().format(CLASS_TIME_FMT);
+        for (ClassBooking b : affected) {
+            b.setStatus(BookingStatus.CANCELLED);
+            b.setWaitlistPosition(null);
+            b.setCancelledAt(LocalDateTime.now());
+            classBookingRepository.save(b);
+            if (emailService != null && b.getMemberProfile().getUser() != null) {
+                emailService.sendClassCancelledEmail(
+                        b.getMemberProfile().getUser().getEmail(),
+                        b.getMemberProfile().getUser().getFullName(),
+                        schedule.getGymClass().getName(),
+                        formattedTime
+                );
+            }
+        }
+        if (auditService != null) {
+            auditService.log("CLASS_SCHEDULE_CANCELLED", "CLASS_SCHEDULE", scheduleId.toString(),
+                    String.format("Cancelled %s on %s (%d booking(s) cancelled)", schedule.getGymClass().getName(), formattedTime, affected.size()),
+                    actor.getEmail(), actor.getRole().name());
+        }
+    }
+
+    @Transactional
+    public AttendeeDTO markBookingAttendance(UUID bookingId, boolean attended, String currentUserEmail) {
+        User actor = userRepository.findByEmail(currentUserEmail)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found: " + currentUserEmail));
+        ClassBooking booking = classBookingRepository.findById(bookingId)
+                .orElseThrow(() -> new ResourceNotFoundException("Booking not found: " + bookingId));
+
+        boolean isAdmin = actor.getRole() == Role.ROLE_SUPER_ADMIN || actor.getRole() == Role.ROLE_ADMIN;
+        boolean isAssignedTrainer = actor.getRole() == Role.ROLE_TRAINER
+                && booking.getSchedule().getTrainer().getId().equals(actor.getId());
+        if (!isAdmin && !isAssignedTrainer) {
+            throw new AccessDeniedException("Only admins or the assigned trainer can mark class attendance.");
+        }
+        if (booking.getStatus() != BookingStatus.CONFIRMED && booking.getStatus() != BookingStatus.ATTENDED) {
+            throw new BusinessRuleException("INVALID_BOOKING_STATUS", "Only confirmed bookings can be marked as attended.");
+        }
+        booking.setStatus(attended ? BookingStatus.ATTENDED : BookingStatus.CONFIRMED);
+        ClassBooking saved = classBookingRepository.save(booking);
+        return toAttendeeDTO(saved);
+    }
+
     @Transactional(readOnly = true)
     public ClassRosterResponse getScheduleRoster(UUID scheduleId) {
         ClassSchedule schedule = classScheduleRepository.findById(scheduleId)
                 .orElseThrow(() -> new ResourceNotFoundException("Schedule not found: " + scheduleId));
 
-        List<AttendeeDTO> confirmed = classBookingRepository.findConfirmedByScheduleId(scheduleId, BookingStatus.CONFIRMED)
+        List<AttendeeDTO> confirmed = classBookingRepository.findByScheduleIdAndStatusIn(
+                        scheduleId, List.of(BookingStatus.CONFIRMED, BookingStatus.ATTENDED))
                 .stream()
                 .map(this::toAttendeeDTO)
                 .toList();
@@ -319,20 +456,13 @@ public class ClassService {
                 .build();
     }
 
-    private ClassScheduleResponse toScheduleResponse(ClassSchedule s, UUID currentMemberProfileId) {
-        long confirmed = classBookingRepository.countByScheduleIdAndStatus(s.getId(), BookingStatus.CONFIRMED);
-        long waitlist = classBookingRepository.countByScheduleIdAndStatus(s.getId(), BookingStatus.WAITLISTED);
-        long available = Math.max(0, s.getCapacity() - confirmed);
+    private ClassScheduleResponse toScheduleResponse(ClassSchedule s, ClassBooking userBooking,
+                                                     long confirmed, long attended, long waitlist, UUID currentMemberProfileId) {
+        long occupied = confirmed + attended;
+        long available = Math.max(0, s.getCapacity() - occupied);
 
-        BookingStatus userStatus = null;
-        Integer userWaitlistPos = null;
-        if (currentMemberProfileId != null) {
-            Optional<ClassBooking> bookingOpt = classBookingRepository.findByScheduleIdAndMemberProfileId(s.getId(), currentMemberProfileId);
-            if (bookingOpt.isPresent()) {
-                userStatus = bookingOpt.get().getStatus();
-                userWaitlistPos = bookingOpt.get().getWaitlistPosition();
-            }
-        }
+        BookingStatus userStatus = userBooking != null ? userBooking.getStatus() : null;
+        Integer userWaitlistPos = userBooking != null ? userBooking.getWaitlistPosition() : null;
 
         return ClassScheduleResponse.builder()
                 .id(s.getId())
@@ -345,7 +475,8 @@ public class ClassService {
                 .startTime(s.getStartTime())
                 .endTime(s.getEndTime())
                 .capacity(s.getCapacity())
-                .confirmedCount(confirmed)
+                .confirmedCount(occupied)
+                .attendedCount(attended)
                 .availableSpots(available)
                 .waitlistCount(waitlist)
                 .status(s.getStatus())
@@ -379,6 +510,8 @@ public class ClassService {
                 .phone(b.getMemberProfile().getUser().getPhone())
                 .bookedAt(b.getBookedAt())
                 .waitlistPosition(b.getWaitlistPosition())
+                .status(b.getStatus())
                 .build();
     }
 }
+

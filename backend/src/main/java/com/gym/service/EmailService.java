@@ -97,6 +97,24 @@ public class EmailService {
                 null);
     }
 
+    public void sendWaitlistPromotedEmail(String toEmail, String memberName, String className, String startTimeFormatted, String room) {
+        deliver(toEmail, "Spot Confirmed: " + className + " at " + gymName,
+                "Hi " + (memberName != null ? memberName : "there") + ",\n\n" +
+                "Good news! A spot opened up and your booking for " + className + " (" + startTimeFormatted + ", " + room + ") is now CONFIRMED.\n\n" +
+                "View your bookings: " + frontendUrl + "/classes\n\n" +
+                "See you in class,\nThe " + gymName + " Team",
+                null);
+    }
+
+    public void sendClassCancelledEmail(String toEmail, String memberName, String className, String startTimeFormatted) {
+        deliver(toEmail, "Class Cancelled: " + className + " at " + gymName,
+                "Hi " + (memberName != null ? memberName : "there") + ",\n\n" +
+                "We're sorry — the " + className + " session scheduled for " + startTimeFormatted + " has been cancelled.\n\n" +
+                "Browse upcoming classes: " + frontendUrl + "/classes\n\n" +
+                "The " + gymName + " Team",
+                null);
+    }
+
     public String getDevToken(String key) {
         return devTokenCache.get(key);
     }

@@ -6,3 +6,4 @@ public enum BookingStatus {
     CANCELLED,
     ATTENDED
 }
+

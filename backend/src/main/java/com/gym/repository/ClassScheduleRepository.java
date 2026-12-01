@@ -30,3 +30,4 @@ public interface ClassScheduleRepository extends JpaRepository<ClassSchedule, UU
             @Param("from") LocalDateTime from
     );
 }
+

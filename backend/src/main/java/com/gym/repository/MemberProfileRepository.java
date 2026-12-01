@@ -27,7 +27,7 @@ public interface MemberProfileRepository extends JpaRepository<MemberProfile, UU
            "OR LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))")
     List<MemberProfile> searchMembers(@Param("query") String query);
 
-    @Query(value = "SELECT m FROM MemberProfile m JOIN FETCH m.user u " +
+    @Query(value = "SELECT m FROM MemberProfile m JOIN FETCH m.user u LEFT JOIN FETCH m.assignedTrainer " +
            "WHERE LOWER(m.memberCode) LIKE LOWER(CONCAT('%', :query, '%')) " +
            "OR LOWER(u.firstName) LIKE LOWER(CONCAT('%', :query, '%')) " +
            "OR LOWER(u.lastName) LIKE LOWER(CONCAT('%', :query, '%')) " +
@@ -41,7 +41,7 @@ public interface MemberProfileRepository extends JpaRepository<MemberProfile, UU
            "OR LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))")
     Page<MemberProfile> searchMembersPaged(@Param("query") String query, Pageable pageable);
 
-    @Query(value = "SELECT m FROM MemberProfile m JOIN FETCH m.user u ORDER BY m.joinDate DESC",
+    @Query(value = "SELECT m FROM MemberProfile m JOIN FETCH m.user u LEFT JOIN FETCH m.assignedTrainer ORDER BY m.joinDate DESC",
            countQuery = "SELECT COUNT(m) FROM MemberProfile m")
     Page<MemberProfile> findAllPaged(Pageable pageable);
 }

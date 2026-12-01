@@ -96,4 +96,30 @@ public class MonitoringDTOs {
         private BigDecimal armsCm;
         private String notes;
     }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class PersonalRecordDto {
+        private String exerciseName;
+        private BigDecimal maxWeightKg;
+        private Integer repsAtMax;
+        private LocalDate achievedDate;
+    }
+
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class WorkoutStatsResponse {
+        private long totalWorkouts;
+        private int currentStreakDays;
+        private int longestStreakDays;
+        private BigDecimal totalVolumeKg;
+        private long totalCheckIns;
+        private List<PersonalRecordDto> personalRecords;
+    }
 }
