@@ -37,6 +37,7 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+          cache-dependency-path: backend/pom.xml
 
       - name: Run JUnit 5 verification & PostgreSQL integration suites
         working-directory: backend
@@ -44,7 +45,7 @@ jobs:
           TEST_DB_URL: jdbc:postgresql://localhost:5432/gym_test
           TEST_DB_USERNAME: postgres
           TEST_DB_PASSWORD: postgres
-        run: mvn -B test
+        run: mvn -B -s ../.github/maven-settings.xml -Daether.connector.http.retryHandler.count=5 -Dmaven.wagon.http.retryHandler.count=5 test
 
   frontend-build:
     name: Frontend Typecheck & Production Build
